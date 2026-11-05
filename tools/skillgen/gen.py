@@ -1344,6 +1344,44 @@ def _is_update_detect_populate_fix_line(line: str) -> bool:
     )
 
 
+def _is_skip_steps_clarification_line(line: str) -> bool:
+    """Whether a line is part of the #4061 fast-path clarification.
+
+    The fast path skips Steps 1-5 for an existing graph, but the following
+    paragraph said "Follow these steps in order. Do not skip steps." Both the
+    removed old sentence and the added reword are sanctioned here.
+    """
+    stripped = line.strip()
+    return stripped in {
+        "Follow these steps in order. Do not skip steps.",
+        "Follow these steps in order unless the fast path above applies.",
+    }
+
+
+def _is_when_to_build_guidance_line(line: str) -> bool:
+    """Whether a line is part of the #4829 passage on when a graph is worth building.
+
+    The passage is added whole; none of the monoliths' existing lines change.
+    """
+    return line.strip() in {
+        '**When a graph is worth building:** this applies when you are choosing a tool yourself; if the user invoked `/graphify`, follow that request as asked. AST extraction of code is fast and free, but semantic extraction of docs, papers and images runs the model over every file, which can cost minutes and tens of thousands of tokens.',
+        'If a graph already exists, query it. With no graph, one targeted lookup ("where is X defined", "what calls Y" in an ordinary-sized codebase) is faster and free with a plain text search such as `grep` and `Read`: search directly instead of running the steps below, and mention that a graph can be built if the user wants one. Build one when you expect many questions against this corpus, the corpus is large or unfamiliar, the question needs links text search cannot see (doc to code, across documents), or it is structural (communities, bridges, import cycles).',
+    }
+
+
+def _is_hub_bypass_check_fix_line(line: str) -> bool:
+    """Whether a line is the aider/devin hub bypass check paragraph (#4426).
+
+    A hub/bridge question's neighbour listing only shows code with an edge to
+    the hub, so it cannot show code that reimplements the hub's job instead of
+    calling it. This single paragraph, inserted right before the save-result
+    step, tells the agent to grep for the hub's own literal constants/strings
+    in edge-less files and report hits as "Bypasses", and to flag when the
+    hub's community label actually names its heaviest consumer instead.
+    """
+    return line.strip().startswith("**Bypass check (hub/bridge questions only, #4426).**")
+
+
 # Every line that may differ between a rendered monolith and its pristine v8
 # baseline. Each predicate documents one sanctioned change-class; a blank line is
 # allowed because the multi-line fix blocks insert spacing. Anything else failing
@@ -1373,6 +1411,9 @@ _SANCTIONED_MONOLITH_DIFFS = (
     _is_semantic_origin_stamp_fix_line,
     _is_code_only_fast_path_fix_line,
     _is_update_detect_populate_fix_line,
+    _is_skip_steps_clarification_line,
+    _is_when_to_build_guidance_line,
+    _is_hub_bypass_check_fix_line,
 )
 
 
@@ -1391,7 +1432,7 @@ def monolith_roundtrip(platform: Platform) -> list[str]:
     unification, the unified frontmatter description, the chunk-cleanup rewrite
     (#1172), the four #1392 runbook fixes (directed propagation, content-only
     semantic scope, stale-cache unlink, and the zero-node/shrink-guard ordering),
-    and semantic-cache source scoping (#1757).
+    semantic-cache source scoping (#1757), and the hub bypass check (#4426).
 
     The comparison is a multiset diff, not a positional zip: a line whose text is
     unchanged but merely *moved* (the report-write line shifted below ``to_json``

@@ -130,7 +130,66 @@ def test_solidity_types_imports_inheritance_overloads_and_modifiers(tmp_path):
     assert labels.count("record()") == 2
     assert ("Counter", "Base") in _edge_labels(result, "inherits")
     assert ("run()", "guarded()") in _edge_labels(result, "uses")
+    # Control: the single-library `using Lib for uint;` form must keep working
+    # exactly as before while the using_alias form below is fixed.
+    assert ("Counter", "Lib") in _edge_labels(result, "uses")
     assert len([edge for edge in result["edges"] if edge["relation"] == "imports_from"]) == 2
+
+
+@_needs_solidity
+def test_solidity_parent_dir_import_targets_the_real_file(tmp_path):
+    utils = tmp_path / "contracts" / "utils"
+    proxy = tmp_path / "contracts" / "proxy"
+    utils.mkdir(parents=True)
+    proxy.mkdir(parents=True)
+    errors = utils / "Errors.sol"
+    errors.write_text("library Errors { error FailedCall(); }\n", encoding="utf-8")
+    clones = proxy / "Clones.sol"
+    clones.write_text(
+        'import {Errors} from "../utils/Errors.sol";\n'
+        "library Clones { function clone() internal {} }\n",
+        encoding="utf-8",
+    )
+
+    result = extract([clones, errors], cache_root=tmp_path, root=tmp_path)
+
+    file_ids = {
+        node["id"]: node["source_file"]
+        for node in result["nodes"]
+        if node.get("source_file") and node["label"] == Path(node["source_file"]).name
+    }
+    imports = [edge for edge in result["edges"] if edge["relation"] == "imports_from"]
+    assert len(imports) == 1
+    # `../utils/Errors.sol` from contracts/proxy/ is contracts/utils/Errors.sol,
+    # not a dangling contracts/proxy/utils/errors.sol stub.
+    assert Path(file_ids.get(imports[0]["target"], "")).as_posix().endswith("contracts/utils/Errors.sol")
+
+
+@_needs_solidity
+def test_solidity_using_free_function_set_emits_uses_edges(tmp_path):
+    """`using {f1, f2} for T;` (free functions bound as members, legal since
+    0.8.13) wraps each name in its own `using_alias` child instead of putting
+    it directly under the using_directive the way `using Lib for T;` does.
+    The extractor only looked at direct children, so it saw nothing to read
+    and silently dropped the whole directive -- no edge at all, for either
+    function."""
+    source = tmp_path / "Counter.sol"
+    source.write_text(
+        "pragma solidity ^0.8.13;\n"
+        "function freeAdd(uint a, uint b) pure returns (uint) { return a + b; }\n"
+        "function freeSub(uint a, uint b) pure returns (uint) { return a - b; }\n"
+        "contract Counter {\n"
+        "  using {freeAdd, freeSub} for uint;\n"
+        "  uint public count;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    result = extract([source], cache_root=tmp_path)
+
+    uses = _edge_labels(result, "uses")
+    assert ("Counter", "freeAdd()") in uses
+    assert ("Counter", "freeSub()") in uses
 
 
 @_needs_solidity
