@@ -65,6 +65,7 @@ LANGUAGE_ALIASES: dict[str, str] = {
     "julia": ".jl",
     "dart": ".dart",
     "r": ".r",
+    "gdscript": ".gd", "gdshader": ".gdshader",
     "fortran": ".f90",
     "shell": ".sh", "bash": ".sh", "sh": ".sh",
     "powershell": ".ps1",

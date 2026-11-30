@@ -6707,15 +6707,72 @@ def test_gdscript_outside_a_project_still_extracts(tmp_path):
 def test_gdscript_is_dispatched_to_its_own_extractor_only(tmp_path):
     """No other grammar reaches a .gd file: the dispatch, the family table, the
     detect set and the watcher all name the GDScript extractor for it."""
+    from graphify.analyze import _LANG_FAMILY
+    from graphify.build import _EDGE_LANG_FAMILY
     from graphify.detect import CODE_EXTENSIONS
     from graphify.extract import _DISPATCH, _get_extractor, _lang_family
+    from graphify.rcfile import parse_language_value
     from graphify.watch import _WATCHED_EXTENSIONS
 
     assert _DISPATCH[".gd"] is extract_gdscript
     assert _get_extractor(tmp_path / "thing.gd") is extract_gdscript
-    assert _lang_family("src/thing.gd") == "gdscript"
+    assert parse_language_value("gdscript") == ".gd"
+    for suffix in (".gd", ".tscn", ".tres", ".godot", ".gdshader", ".gdshaderinc"):
+        assert _lang_family(f"src/thing{suffix}") == "gdscript"
+        assert _EDGE_LANG_FAMILY[suffix] == _EDGE_LANG_FAMILY[".gd"]
+        assert _LANG_FAMILY[suffix] == "gdscript"
     assert ".gd" in CODE_EXTENSIONS and ".gd" in _WATCHED_EXTENSIONS
     assert sum(1 for _suffix, fn in _DISPATCH.items() if fn is extract_gdscript) == 1
+
+
+@_needs_gdscript
+def test_gdscript_callable_markers_enable_markdown_mentions_without_false_file_classes(tmp_path):
+    """Named GDScript classes (class_name, autoload, inner class) carry
+    _callable + _callable_class and functions carry _callable, so Markdown
+    code-span mentions resolve to them, while an unnamed script's file node
+    stays unmarked."""
+    root = _godot_project(tmp_path)
+    (root / "actors" / "lone.gd").write_text(
+        "extends Node\n\nfunc patrol_route() -> void:\n\tpass\n", encoding="utf-8")
+    (root / "actors" / "hero.gd").write_text(
+        "class_name Hero\nextends Node\n\nclass Stats:\n\tfunc calc_bonus() -> int:\n\t\treturn 1\n\n"
+        "func clamp_speed() -> void:\n\tpass\n", encoding="utf-8")
+    doc = root / "DESIGN.md"
+    doc.write_text(
+        "# Movement\n\n`Hero` calls `clamp_speed()`, reads `Hero.Stats`, "
+        "and reports to `GameState.add_score`.\n",
+        encoding="utf-8",
+    )
+
+    lone = extract_gdscript(root / "actors" / "lone.gd")
+    lone_file = _by_label(lone, "lone.gd")
+    assert not lone_file.get("_callable") and not lone_file.get("_callable_class")
+    assert _by_label(lone, "patrol_route()").get("_callable") is True
+
+    hero = extract_gdscript(root / "actors" / "hero.gd")
+    assert _by_label(hero, "Hero").get("_callable") is True
+    assert _by_label(hero, "Hero").get("_callable_class") is True
+    assert _by_label(hero, "Stats").get("_callable") is True
+    assert _by_label(hero, "Stats").get("_callable_class") is True
+    assert _by_label(hero, "clamp_speed()").get("_callable") is True
+
+    from graphify.extract import extract
+
+    files = sorted([
+        doc,
+        root / "project.godot",
+        root / "autoload" / "game_state.gd",
+        root / "actors" / "hero.gd",
+        root / "actors" / "lone.gd",
+    ])
+    merged = extract(files, cache_root=tmp_path / "cache", root=root, parallel=False)
+    by_id = {n["id"]: n for n in merged["nodes"]}
+    doc_refs = {
+        by_id[e["target"]]["label"]
+        for e in merged["edges"]
+        if e["relation"] == "references" and e.get("source_file") == "DESIGN.md"
+    }
+    assert {"Hero", "clamp_speed()", "Stats", "add_score()"} <= doc_refs
 
 
 def test_gdscript_project_index_survives_an_unreadable_project_file(tmp_path):

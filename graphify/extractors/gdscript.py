@@ -532,7 +532,8 @@ def extract_gdscript(path: Path) -> dict:
             if auto_path == resolved or auto_path == path:
                 class_label = auto_name
                 break
-    add_node(file_nid, class_label, 1, "class")
+    named_cls = {"_callable": True, "_callable_class": True} if class_label != path.name else {}
+    add_node(file_nid, class_label, 1, "class", **named_cls)
 
     # --- pass 1: declarations --------------------------------------------------
     func_nids: dict[str, str] = {}          # top-level func name -> nid
@@ -555,7 +556,8 @@ def extract_gdscript(path: Path) -> dict:
             else:
                 return
             nid = _make_id(owner_stem, name)
-            add_node(nid, f".{name}()" if inner else f"{name}()", line_of(node), "function")
+            add_node(nid, f".{name}()" if inner else f"{name}()", line_of(node), "function",
+                     _callable=True)
             add_edge(owner_nid, nid, "method" if inner else "contains", line_of(node))
             if inner:
                 inner_funcs.setdefault(owner_nid, {})[name] = nid
@@ -614,7 +616,7 @@ def extract_gdscript(path: Path) -> dict:
                 return
             name = _read_text(name_node, source)
             nid = _make_id(owner_stem, name)
-            add_node(nid, name, line_of(node), "class")
+            add_node(nid, name, line_of(node), "class", _callable=True, _callable_class=True)
             add_edge(owner_nid, nid, "contains", line_of(node))
             # a class nested in an inner class gets a name no index holds: untyped
             inner_names[nid] = f"{inner_names[owner_nid]}/{name}" if inner else name
@@ -685,6 +687,8 @@ def extract_gdscript(path: Path) -> dict:
                 for n in nodes:
                     if n["id"] == file_nid:
                         n["label"] = class_label
+                        n["_callable"] = True
+                        n["_callable_class"] = True
             for sub in child.children:
                 if sub.type == "extends_statement":     # `class_name Foo extends Bar`
                     emit_extends(sub, file_nid)

@@ -119,9 +119,12 @@ def test_shader_missing_include_and_include_cycle_are_harmless(tmp_path):
 
 
 def test_shaders_are_registered_everywhere_a_code_file_is():
+    from graphify.analyze import _LANG_FAMILY
+    from graphify.build import _EDGE_LANG_FAMILY
     from graphify.detect import CODE_EXTENSIONS
     from graphify.extract import _CACHE_BYPASS_SUFFIXES, _DISPATCH, _lang_family
     from graphify.extractors import LANGUAGE_EXTRACTORS
+    from graphify.rcfile import parse_language_value
     from graphify.watch import _WATCHED_EXTENSIONS
     import graphify.extract as facade
 
@@ -130,7 +133,12 @@ def test_shaders_are_registered_everywhere_a_code_file_is():
         assert suffix in CODE_EXTENSIONS and suffix in _WATCHED_EXTENSIONS
         # a call into an included file is resolved from THAT file's text
         assert suffix in _CACHE_BYPASS_SUFFIXES
-        assert _lang_family(f"shaders/x{suffix}") == "gdshader"
+        # shares the Godot interop family with .gd/.tscn/.tres so build_from_json
+        # keeps script/scene -> shader edges while blocking non-Godot languages
+        assert _lang_family(f"shaders/x{suffix}") == "gdscript"
+        assert _EDGE_LANG_FAMILY[suffix] == _EDGE_LANG_FAMILY[".gd"]
+        assert _LANG_FAMILY[suffix] == "gdscript"
+    assert parse_language_value("gdshader") == ".gdshader"
     assert facade.extract_gdshader is extract_gdshader
     assert LANGUAGE_EXTRACTORS["gdshader"] is extract_gdshader
 
@@ -177,6 +185,15 @@ def test_scripts_scenes_and_materials_reach_the_shader_through_the_pipeline(tmp_
         ("common.gdshaderinc", "shaders/common.gdshaderinc")]
     assert targets("calls", "shaders/water.gdshader") == [
         ("tint()", "shaders/common.gdshaderinc"), ("wave()", "shaders/water.gdshader")]
-    # the script's `fragment` and the shader's are two nodes
-    assert sorted(n["source_file"] for n in r["nodes"] if n["label"] == "fragment()") == [
+    # the script's `fragment` and the shader's are two nodes, both callable
+    fragments = [n for n in r["nodes"] if n["label"] == "fragment()"]
+    assert sorted(n["source_file"] for n in fragments) == [
         "shaders/water.gd", "shaders/water.gdshader"]
+    assert all(n.get("_callable") is True for n in fragments)
+
+    # build_from_json's cross-language phantom-edge guard keeps .gd -> .gdshader imports
+    from graphify.build import build_from_json
+    G = build_from_json(r)
+    water_gd = next(n["id"] for n in r["nodes"] if n["source_file"] == "shaders/water.gd" and n["label"] == "water.gd")
+    water_sh = next(n["id"] for n in r["nodes"] if n["label"] == "water.gdshader")
+    assert G.has_edge(water_gd, water_sh)

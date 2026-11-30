@@ -156,7 +156,8 @@ def extract_gdshader(path: Path) -> dict:
             continue
         own[name] = nid = _make_id(_file_stem(path), suffix, name)
         nodes.append({"id": nid, "label": f"{name}()", "file_type": "code", "type": "function",
-                      "source_file": str_path, "source_location": f"L{line_at(start)}"})
+                      "source_file": str_path, "source_location": f"L{line_at(start)}",
+                      "_callable": True})
         add_edge(file_nid, nid, "contains", start)
 
     try:
