@@ -54,6 +54,8 @@ follow how a Godot project is actually wired together:
   of those is an engine builtin or a
   dynamic dispatch and is NOT handed to the shared name-matching resolver —
   counted in ``unresolved_calls`` instead.
+  A member ``var``'s initialiser and its ``set`` / ``get`` belong to no function:
+  what they call, connect or instantiate is an edge of the class that owns them.
 * ``<page>.md §N.N`` in a comment -> ``references`` from the enclosing function
   (or the file) to a section node of that documentation page. A bare ``§N.N``
   inherits the last page a comment in the same file named (INFERRED).
@@ -72,6 +74,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from graphify.extractors.base import _file_stem, _make_id, _read_text
+from graphify.ids import decl_salt
 
 _SHADER_SUFFIXES = (".gdshader", ".gdshaderinc")
 # files whose node is minted by _resource_nid, not by their bare path
@@ -131,6 +134,7 @@ _ALIAS_RE = re.compile(
 _INNER_RE = re.compile(
     r'^class[ \t]+([A-Za-z_]\w*)(?:[ \t]+extends[ \t]+("[^"\n]+"|[\w.]+))?[ \t]*:[^\n]*\n'
     r"((?:[ \t]+[^\n]*(?:\n|$)|[ \t]*\n|#[^\n]*\n)*)", re.M)
+_COMMENT_LINE_RE = re.compile(r"^[ \t]*#[^\n]*", re.M)
 # like _EXTENDS_RE, but keeping a dotted base (`extends Grid.Cell`) whole
 _CLASS_EXTENDS_RE = re.compile(
     r'^(?:class_name[ \t]+\w+[ \t]+)?extends[ \t]+(?:"([^"\n]+)"|([A-Za-z_][\w.]*))', re.M)
@@ -276,6 +280,7 @@ class _ClassIndex(NamedTuple):
     defaults: dict[str, str]        # var -> the path literal it starts as
     # var -> (type name, node reference, nothing else is ever assigned to it)
     assigned: dict[str, tuple[str | None, str | None, bool]]
+    salted: frozenset[str]          # names whose plain id another name here keeps
 
 
 def _index_text(text: str) -> _ClassIndex:
@@ -309,14 +314,26 @@ def _index_text(text: str) -> _ClassIndex:
             assigned[name] = (*next(iter(typed)), len(values) == 1)
     inners: dict[str, str] = {}
     for name, base, body in _INNER_RE.findall(text):
+        # a comment may sit left of the block (the doc of what follows the class
+        # does): blanked, or it would be the margin and nothing would be dedented
+        body = _COMMENT_LINE_RE.sub("", body)
         # a base named on the `class` line reads like a leading `extends` statement
         inners[name] = (f"extends {base}\n" if base else "") + textwrap.dedent(body)
     m = _CLASS_EXTENDS_RE.search(text)
+    funcs, signals = frozenset(_FUNC_RE.findall(text)), frozenset(_SIGNAL_RE.findall(text))
+    alike: dict[str, set[str]] = {}
+    for name in (*funcs, *signals, *inners):
+        alike.setdefault(_make_id(name), set()).add(name)
+    salted: set[str] = set()
+    for names in alike.values():
+        # the public spelling keeps the plain id, wherever it is declared: adding a
+        # `_save` never renames the `save` other files already point at
+        salted |= names - {min(names, key=lambda n: (n != n.strip("_"), n))}
     return _ClassIndex(
         members, dict(_RETURN_RE.findall(text)), dict(_ALIAS_RE.findall(text)), inners,
-        frozenset(_FUNC_RE.findall(text)), frozenset(_SIGNAL_RE.findall(text)),
+        funcs, signals,
         (m.group(1) or m.group(2)) if m else None, dict(_STRING_CONST_RE.findall(text)),
-        defaults, assigned)
+        defaults, assigned, frozenset(salted))
 
 
 def _type_index(script: Path, inner: str = "") -> _ClassIndex:
@@ -347,6 +364,16 @@ def _type_index(script: Path, inner: str = "") -> _ClassIndex:
         hit = _TYPE_INDEX_CACHE[(key, inner)] = _index_text(text)
     _TYPE_INDEX_CACHE[(script, inner)] = hit
     return hit
+
+
+def _symbol_nid(script: Path, inner: str, name: str) -> str:
+    """Node id of the function, signal or inner class ``name`` declared by
+    ``script`` or by its inner class ``inner``. Ids fold case and underscores, so
+    of two names that differ only by those (``save`` / ``_save``) one is salted —
+    read off the index, so every file naming the symbol mints the same id."""
+    stem = _file_stem(script)
+    nid = _make_id(f"{stem}/{inner}" if inner else stem, name)
+    return _make_id(nid, decl_salt(name)) if name in _type_index(script, inner).salted else nid
 
 
 def _nested_class(script: Path, inner: str, names: list[str]) -> tuple[Path, str] | None:
@@ -507,7 +534,7 @@ def extract_gdscript(path: Path) -> dict:
         return nid
 
     def other_symbol_nid(script: Path, name: str) -> str:
-        nid = _make_id(_file_stem(script), name)
+        nid = _symbol_nid(script, "", name)
         foreign[nid] = script
         return nid
 
@@ -543,6 +570,7 @@ def extract_gdscript(path: Path) -> dict:
     inner_names: dict[str, str] = {}                # inner class nid -> its name
     function_bodies: list[tuple[str, Any, Any, str]] = []   # (nid, body node, def node, owner nid)
     member_types: list[tuple[str, str, int]] = []           # (owner nid, `var x: T` type, line)
+    member_code: list[tuple[str, Any]] = []     # (owner nid, a `var`'s initialiser or accessors)
     top_funcs: frozenset[str] = frozenset()
 
     def declare_member(node, owner_nid: str, owner_stem: str, inner: bool) -> None:
@@ -555,7 +583,7 @@ def extract_gdscript(path: Path) -> dict:
                 name = "_init"      # `func _init(...)` parses with no name field
             else:
                 return
-            nid = _make_id(owner_stem, name)
+            nid = _symbol_nid(path, inner_names.get(owner_nid, ""), name)
             add_node(nid, f".{name}()" if inner else f"{name}()", line_of(node), "function",
                      _callable=True)
             add_edge(owner_nid, nid, "method" if inner else "contains", line_of(node))
@@ -572,7 +600,7 @@ def extract_gdscript(path: Path) -> dict:
             if not name_node:
                 return
             name = _read_text(name_node, source)
-            nid = _make_id(owner_stem, name)
+            nid = _symbol_nid(path, inner_names.get(owner_nid, ""), name)
             add_node(nid, f"signal {name}", line_of(node), "signal")
             add_edge(owner_nid, nid, "contains", line_of(node))
             if not inner:
@@ -600,6 +628,10 @@ def extract_gdscript(path: Path) -> dict:
             kind = node.child_by_field_name("type")
             if kind is not None and kind.type == "type":
                 member_types.append((owner_nid, _read_text(kind, source), line_of(node)))
+            for field in ("value", "setget"):
+                code = node.child_by_field_name(field)
+                if code is not None:
+                    member_code.append((owner_nid, code))
             return
         if t == "enum_definition":
             name_node = node.child_by_field_name("name")
@@ -615,7 +647,7 @@ def extract_gdscript(path: Path) -> dict:
             if not name_node:
                 return
             name = _read_text(name_node, source)
-            nid = _make_id(owner_stem, name)
+            nid = _symbol_nid(path, inner_names.get(owner_nid, ""), name)
             add_node(nid, name, line_of(node), "class", _callable=True, _callable_class=True)
             add_edge(owner_nid, nid, "contains", line_of(node))
             # a class nested in an inner class gets a name no index holds: untyped
@@ -727,8 +759,7 @@ def extract_gdscript(path: Path) -> dict:
     def member_nid(cls: tuple[Path, str], name: str) -> str:
         """Id of function / signal ``name`` declared by class ``cls``."""
         script, inner = cls
-        base = stem if script == self_script else _file_stem(script)
-        nid = _make_id(f"{base}/{inner}" if inner else base, name)
+        nid = _symbol_nid(path if script == self_script else script, inner, name)
         if script != self_script:
             foreign[nid] = script
         return nid
@@ -737,7 +768,8 @@ def extract_gdscript(path: Path) -> dict:
         script, inner = cls
         if not inner:
             return file_nid if script == self_script else other_file_nid(script)
-        nid = _make_id(stem if script == self_script else _file_stem(script), inner)
+        outer, _, name = inner.rpartition("/")
+        nid = _symbol_nid(path if script == self_script else script, outer, name)
         if script != self_script:
             foreign[nid] = script
         return nid
@@ -1338,13 +1370,19 @@ def extract_gdscript(path: Path) -> dict:
                 if c.type == "arguments":
                     walk_calls(c, caller_nid)
             return
-        if t in ("body", "for_statement", "lambda"):
+        if t in ("setter", "getter"):
+            # `set = _set_width`: the function the property goes through
+            target = resolve_bare(_read_text(node, source))
+            if target is not None:
+                add_edge(caller_nid, target, "references", line_of(node), context="accessor")
+            return
+        if t in ("body", "for_statement", "lambda", "set_body"):
             # a block: what it declares goes out of scope with it
             outer = dict(env)
             if t == "for_statement":
                 declare(node)
             for c in node.children:
-                if c.type == "parameters":      # of a lambda
+                if c.type == "parameters":      # of a lambda or a setter
                     declare(c)
                 walk_calls(c, caller_nid)
             env.clear()
@@ -1379,6 +1417,17 @@ def extract_gdscript(path: Path) -> dict:
         walk_calls(body, nid)
         for type_name, line in local_types:
             reference_types(nid, type_name, line)
+
+    # a `var`'s initialiser and accessors run as the class: it is what calls
+    current_func = ""
+    for owner, code in member_code:
+        scope = inner_funcs.get(owner, {})
+        self_cls = (self_script, inner_names.get(owner, ""))
+        env.clear()
+        local_types.clear()
+        walk_calls(code, owner)
+        for type_name, line in local_types:
+            reference_types(owner, type_name, line)
 
     for owner, type_name, line in member_types:
         self_cls = (self_script, inner_names.get(owner, ""))

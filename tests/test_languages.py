@@ -6902,6 +6902,102 @@ def test_gdscript_project_index_skips_what_the_engine_skips(tmp_path):
 
 
 @_needs_gdscript
+@pytest.mark.parametrize("comment", ["## Doc of the next function.\n", "\n# a note\n"])
+def test_gdscript_inner_class_followed_by_a_comment_keeps_its_members(tmp_path, comment):
+    root = _godot_project(tmp_path)
+    script = root / "actors" / "forge.gd"
+    # the comment sits at column 0, right after the class or between its members
+    body = "class Burst:\n\tvar size := 1\n{}\tfunc play() -> void:\n\t\tpass\n\n{}"
+    for text in (body.format(comment, ""), body.format("", comment)):
+        script.write_text(
+            f"extends Node\n\n\n{text}func land() -> void:\n\tvar burst := Burst.new()\n\tburst.play()\n",
+            encoding="utf-8")
+        from graphify.extractors import gdscript
+        gdscript._TYPE_INDEX_CACHE.clear()
+        r = extract_gdscript(script)
+        assert [e["target"] for e in _edges(r, "calls", "land()")] == [_by_label(r, ".play()")["id"]]
+
+
+@_needs_gdscript
+@pytest.mark.parametrize("names", [("speed", "_speed"), ("_speed", "speed")])
+def test_gdscript_names_differing_by_an_underscore_are_two_functions(tmp_path, names):
+    root = _godot_project(tmp_path)
+    script = root / "actors" / "runner.gd"
+    script.write_text("extends Node\n" + "".join(
+        f"\n\nfunc {n}() -> int:\n\treturn {'_speed()' if n == 'speed' else '1'}\n" for n in names),
+        encoding="utf-8")
+    r = extract_gdscript(script)
+    public, private = _by_label(r, "speed()")["id"], _by_label(r, "_speed()")["id"]
+    assert [(e["source"], e["target"]) for e in _edges(r, "calls")] == [(public, private)]
+    # whatever the order, the public name keeps the plain id other files know it by
+    assert public.endswith("_actors_runner_speed")
+
+
+@_needs_gdscript
+def test_gdscript_other_files_reach_the_exact_spelling_of_a_name(tmp_path):
+    from graphify.extract import extract
+    (tmp_path / "proj").mkdir()
+    root = _godot_project(tmp_path / "proj")
+    (root / "actors" / "runner.gd").write_text(
+        "class_name Runner\nextends Node\n\n\nfunc speed() -> int:\n\treturn 1\n\n\n"
+        "func _speed() -> int:\n\treturn 1\n\n\n"
+        "class Leg:\n\tfunc step() -> void:\n\t\tpass\n\n\tfunc _step() -> void:\n\t\tpass\n",
+        encoding="utf-8")
+    (root / "actors" / "child.gd").write_text(
+        "extends Runner\n\n\nfunc a() -> void:\n\tspeed()\n\n\nfunc b() -> void:\n\t_speed()\n\n\n"
+        "func c(leg: Runner.Leg) -> void:\n\tleg.step()\n\n\nfunc d(leg: Runner.Leg) -> void:\n\tleg._step()\n",
+        encoding="utf-8")
+    (root / "actors" / "runner.tscn").write_text(
+        '[gd_scene load_steps=2 format=3]\n\n'
+        '[ext_resource type="Script" path="res://actors/runner.gd" id="1"]\n\n'
+        '[node name="Runner" type="Node"]\nscript = ExtResource("1")\n\n'
+        '[connection signal="ready" from="." to="." method="_speed"]\n', encoding="utf-8")
+    r = extract(sorted(p for p in root.rglob("*") if p.suffix in (".gd", ".tscn")),
+                cache_root=tmp_path / "cache", root=root, parallel=False)
+    labels = {n["id"]: n["label"] for n in r["nodes"]}
+    child = {(labels[e["source"]], labels.get(e["target"])) for e in _edges(r, "calls")}
+    assert child == {("a()", "speed()"), ("b()", "_speed()"), ("c()", ".step()"), ("d()", "._step()")}
+    assert [labels.get(e["target"]) for e in _edges(r, "connects")] == ["_speed()"]
+
+
+@_needs_gdscript
+def test_gdscript_property_accessors_are_walked(tmp_path):
+    root = _godot_project(tmp_path)
+    script = root / "actors" / "vine.gd"
+    script.write_text(
+        "extends Node\n\nvar size := 1.0:\n\tset(value):\n\t\tsize = value\n\t\t_apply()\n"
+        "\tget:\n\t\treturn _read()\n"
+        "var width := 1.0: set = _set_width, get = _get_width\n"
+        # the setter's parameter is a local: not the function of that name
+        "var hook: Callable:\n\tset(_local):\n\t\thook = _local\n\n\n"
+        + "\n\n".join(f"func {n}:\n\tpass\n" for n in
+                      ("_apply()", "_read()", "_set_width(v)", "_get_width()", "_local()"))
+        + "\n\nclass Leaf:\n\tvar age := 0:\n\t\tset(v):\n\t\t\tgrow()\n\n\tfunc grow() -> void:\n\t\tpass\n",
+        encoding="utf-8")
+    r = extract_gdscript(script)
+    ids = {n["id"]: n["label"] for n in r["nodes"]}
+    assert {ids[e["target"]] for e in _edges(r, "calls", "vine.gd")} == {"_apply()", "_read()"}
+    assert {ids[e["target"]] for e in _edges(r, "references", "vine.gd")} == {"_set_width()", "_get_width()"}
+    assert {ids[e["target"]] for e in _edges(r, "calls", "Leaf")} == {".grow()"}
+
+
+@_needs_gdscript
+def test_gdscript_member_initialisers_are_walked(tmp_path):
+    root = _godot_project(tmp_path)
+    (root / "actors" / "timeline.gd").write_text(
+        "class_name Timeline\nextends RefCounted\n", encoding="utf-8")
+    script = root / "actors" / "orb.gd"
+    script.write_text(
+        "extends Node\n\nvar _hits := Timeline.new()\n@onready var _size = _measure()\n"
+        "var _on_hit = func(_free): print(_free)\n\n\n"
+        "func _measure() -> int:\n\treturn 1\n\n\nfunc _free() -> void:\n\tpass\n", encoding="utf-8")
+    r = extract_gdscript(script)
+    assert [e["target"] for e in _edges(r, "calls", "orb.gd")] == [_by_label(r, "_measure()")["id"]]
+    made = _edges(r, "references", "orb.gd")
+    assert [(e["context"], e["target"].endswith("_actors_timeline_gd")) for e in made] == [("instantiates", True)]
+
+
+@_needs_gdscript
 def test_gdscript_cross_script_edges_survive_an_incremental_run(tmp_path):
     from graphify.extract import extract
     (tmp_path / "proj").mkdir()

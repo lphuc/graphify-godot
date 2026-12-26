@@ -39,10 +39,10 @@ import re
 
 from pathlib import Path
 
-from graphify.extractors.base import _file_stem, _make_id
+from graphify.extractors.base import _make_id
 from graphify.extractors.gdscript import (
     _RESOURCE_SUFFIXES, _SHADER_SUFFIXES, _ancestors, _file_index, _project_files, _project_for,
-    _resource_nid,
+    _resource_nid, _symbol_nid,
 )
 
 # greedy up to the LAST ``]`` of the line, so a ``]`` inside a quoted value
@@ -605,7 +605,7 @@ def _build_scene(path: Path, blocks: list[_Block]) -> dict:
             owner = _method_owner(script, method) if script is not None and method else None
             if owner is not None:
                 edges.append(_edge(
-                    file_nid, _make_id(_file_stem(owner), method), "connects", path, loc, owner,
+                    file_nid, _symbol_nid(owner, "", method), "connects", path, loc, owner,
                     context=f"{block.attrs.get('signal', '')} from {block.attrs.get('from', '')}"))
 
     return {"nodes": [_file_node(file_nid, path)], "edges": edges}
