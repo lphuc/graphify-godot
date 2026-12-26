@@ -274,6 +274,7 @@ def _build_large_assets(
         legend.append(
             {
                 "cid": u32,
+                "communityId": str(cid),
                 "color": COMMUNITY_COLORS[u32 % len(COMMUNITY_COLORS)],
                 "label": label,
                 "count": int(count),
@@ -1121,18 +1122,22 @@ _LARGE_SCRIPT = r"""
   const legendEl = $('legend');
   const selectAllCb = $('select-all-cb');
   function updateSelectAllState() {
+    syncLegendGroups();
     if (!selectAllCb) return;
     const total = legend.length;
     const hidden = hiddenCommunities.size;
     selectAllCb.checked = hidden === 0;
     selectAllCb.indeterminate = hidden > 0 && hidden < total;
   }
-  function toggleAllCommunities(hide) {
-    document.querySelectorAll('.legend-item').forEach((item) => {
+  function toggleAllCommunities(hide, scope = document) {
+    const selected = new Set();
+    scope.querySelectorAll('.legend-item').forEach((item) => {
+      selected.add(item.dataset.community);
       hide ? item.classList.add('dimmed') : item.classList.remove('dimmed');
     });
-    document.querySelectorAll('.legend-cb').forEach((cb) => { cb.checked = !hide; });
+    scope.querySelectorAll('.legend-cb').forEach((cb) => { cb.checked = !hide; });
     for (const item of legend) {
+      if (!selected.has(item.communityId)) continue;
       if (hide) hiddenCommunities.add(item.cid); else hiddenCommunities.delete(item.cid);
     }
     updateSelectAllState();
@@ -1145,6 +1150,7 @@ _LARGE_SCRIPT = r"""
     for (const item of legend) {
       const row = document.createElement('div');
       row.className = 'legend-item';
+      row.dataset.community = item.communityId;
       const cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.className = 'legend-cb';
@@ -1178,6 +1184,8 @@ _LARGE_SCRIPT = r"""
       });
       legendEl.append(row);
     }
+    enableLegendReordering(legendEl);
+    enableLegendGrouping(legendEl, toggleAllCommunities);
   }
   updateSelectAllState();
 
@@ -1249,7 +1257,7 @@ def to_large_html(
     title: str | None = None,
 ) -> bool:
     """Write the self-contained Canvas renderer for a large graph."""
-    from graphify.exporters.html import _html_document_title, _html_styles
+    from graphify.exporters.html import _LEGEND_ORDER_JS, _html_document_title, _html_styles
 
     if title is None:
         title = _html_document_title(str(output_path))
@@ -1324,7 +1332,8 @@ def to_large_html(
 </div>
 <script id="graphify-meta" type="application/json">{meta_json}</script>
 <script id="graphify-payload" type="application/octet-stream">{payload_b64}</script>
-<script>{_LARGE_SCRIPT}</script>
+<script>{_LEGEND_ORDER_JS}
+{_LARGE_SCRIPT}</script>
 </body>
 </html>"""
 

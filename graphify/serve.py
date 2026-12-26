@@ -282,6 +282,23 @@ def _int_arg(
     return val
 
 
+def _safe_int_arg(
+    arguments: dict,
+    key: str,
+    default: int,
+    *,
+    min_val: int | None = None,
+    max_val: int | None = None,
+) -> tuple[int | None, str | None]:
+    """Like _int_arg(), but rejects bool and returns (None, error) on invalid values."""
+    if isinstance(arguments.get(key), bool):
+        return None, f"error: {key} must be an integer"
+    try:
+        return _int_arg(arguments, key, default, min_val=min_val, max_val=max_val), None
+    except (TypeError, ValueError, OverflowError):
+        return None, f"error: {key} must be an integer"
+
+
 def _strip_diacritics(text: str | None) -> str:
     if not isinstance(text, str):
         text = "" if text is None else str(text)
@@ -956,7 +973,8 @@ def _score_query(
     # Dedupe tokens, order-preserving (as _pick_seeds already does): a repeated
     # query word must not double-count every tier, and with coverage scaling
     # below it would also inflate the matched-term ratio (#1602).
-    norm_terms = list(dict.fromkeys(tok for t in terms for tok in _search_tokens(t)))
+    raw_terms = [tok for t in terms for tok in _search_tokens(t)]
+    norm_terms = list(dict.fromkeys(raw_terms))
     n_terms = len(norm_terms)
     idf = _compute_idf(G, norm_terms)
     # Whole-query string for full-label matching (mirrors _find_node's `term`).
@@ -964,6 +982,20 @@ def _score_query(
     # Weight the full-query bonus by the rarest constituent term so a specific
     # multi-word label still outweighs common-token noise; floor at 1.0.
     joined_w = max((idf.get(t, 1.0) for t in norm_terms), default=1.0)
+    # Adjacent-term compounds (fork): consecutive query terms joined the way
+    # an identifier joins them — "selection report" is how the label
+    # SelectionReport tokenizes. Weighted by the rarer constituent, like the
+    # whole-query needle above. Consumed by the compound tier in the loop.
+    # Pairs come from the raw token sequence, NOT the deduped norm_terms:
+    # dedup first would invent adjacencies the user never typed ("cache
+    # lookup cache store" would pair "lookup" with "store"). Each distinct
+    # pair still counts once, so a repeated pair cannot double its bonus.
+    term_pairs: list[tuple[str, str, float]] = list(
+        dict.fromkeys(
+            (f"{a} {b}", f"{a}{b}", max(idf.get(a, 1.0), idf.get(b, 1.0)))
+            for a, b in zip(raw_terms, raw_terms[1:])
+        )
+    )
     # Trigram prefilter: score only nodes whose text could match a term, falling
     # back to the whole graph when the index isn't selective. The result is
     # identical either way — the per-node scoring below is unchanged and a
@@ -1047,6 +1079,21 @@ def _score_query(
                     qualifier_tokens, tail_key = qualified
                     if tail_key and tail_key == joined:
                         score += _QUALIFIED_MATCH_BONUS * joined_w / qualifier_tokens
+        # Adjacent-compound tier (fork): a label fusing two adjacent query
+        # terms into one identifier (SelectionReport for "selection report")
+        # matches neither the full-query tier (the query has more words) nor
+        # any per-term exact tier (no single term equals the compound), so
+        # the per-term prefix/substring sums bury it under single-word exact
+        # labels unrelated to the intent (a Filter class named "Selection").
+        # An exact compound match scores between the two: below the
+        # whole-query tier, above anything the per-term tiers can sum to
+        # for a partial-coverage node. The prefix form sits at the per-term
+        # exact tier's scale.
+        for pair_spaced, pair_flat, pair_w in term_pairs:
+            if pair_spaced == label_tokens or pair_flat in (norm_label, bare_label):
+                score += _EXACT_MATCH_BONUS * 5 * pair_w
+            elif label_tokens.startswith(pair_spaced) or norm_label.startswith(pair_flat):
+                score += _PREFIX_MATCH_BONUS * 10 * pair_w
         # Term coverage (#1602): scale the per-term exact/prefix tiers by the
         # squared fraction of query terms the node's LABEL matches, so a lone
         # generic word that happens to equal a short label (query term "home"
@@ -1478,7 +1525,7 @@ def _complete_induced_edges(G: nx.Graph, visited: set[str], edges_seen: list[tup
     seen = {_key(u, v) for u, v in edges_seen}
     # sorted() so the appended order can't shift run-to-run with CPython's
     # per-process string-hash seed, the same reason the renderer sorts (#1753).
-    for u, v in G.edges(sorted(visited)):
+    for u, v in G.edges(sorted(visited, key=str)):
         if u == v or v not in visited:
             continue
         key = _key(u, v)
@@ -1535,7 +1582,7 @@ def _complete_induced_edges_indexed(
     else:
         for u, v in edges_seen:
             seen.add((u, v) if u < v else (v, u))
-    for ui in sorted(visited, key=ids.__getitem__):
+    for ui in sorted(visited, key=lambda idx: str(ids[idx])):
         for vi in adj[ui]:
             if vi == ui or vi not in visited:
                 continue
@@ -1820,11 +1867,10 @@ def _subgraph_to_text(G: nx.Graph, nodes: set[str], edges: list[tuple], token_bu
                 f"(~{token_budget}-token budget). The answer may be among the "
                 f"{cut_count} cut nodes — raise the token budget to {full_budget} to get "
                 f"all {total_nodes} (CLI: --budget {full_budget}, MCP: "
-                f"token_budget={full_budget}) or narrow the query (e.g. "
-                f"context_filter=['call'], or get_node for a specific symbol).\n\n"
+                f"token_budget={full_budget}). To narrow the result, lower the traversal depth "
+                f"or get_node for a specific symbol.\n\n"
                 + node_block[:cut_at]
-                + f"\n... (truncated — {cut_count} more nodes cut by ~{token_budget}-token budget."
-                f" Narrow with context_filter=['call'] or use get_node for a specific symbol)"
+                + f"\n... (truncated — {cut_count} more nodes cut by ~{token_budget}-token budget)"
             )
 
     lines = node_lines + _edge_lines()
@@ -1866,8 +1912,8 @@ def _subgraph_to_text(G: nx.Graph, nodes: set[str], edges: list[tuple], token_bu
                 f"{total_edges} edges shown (~{est_tokens} tokens vs the "
                 f"requested ~{token_budget}-token budget). Edges are never "
                 f"dropped once every node fits, so this is already the full "
-                f"answer — raising --budget further will not shrink it. Narrow "
-                f"with context_filter=['call'] or use get_node for a specific "
+                f"answer — raising --budget further will not shrink it. Use a smaller "
+                f"traversal depth or get_node for a specific "
                 f"symbol to reduce size instead.\n\n"
             ) + output
         # Prominent notice at the TOP so a truncated answer can never be mistaken
@@ -1881,11 +1927,10 @@ def _subgraph_to_text(G: nx.Graph, nodes: set[str], edges: list[tuple], token_bu
             f"(~{token_budget}-token budget). The answer may be among the "
             f"{cut_count} cut nodes — raise the token budget to {full_budget} to get "
             f"all {total_nodes} (CLI: --budget {full_budget}, MCP: "
-            f"token_budget={full_budget}) or narrow the query (e.g. "
-            f"context_filter=['call'], or get_node for a specific symbol).\n\n"
+            f"token_budget={full_budget}). To narrow the result, lower the traversal depth "
+            f"or get_node for a specific symbol.\n\n"
             + output[:cut_at]
-            + f"\n... (truncated — {cut_count} more nodes cut by ~{token_budget}-token budget."
-            f" Narrow with context_filter=['call'] or use get_node for a specific symbol)"
+            + f"\n... (truncated — {cut_count} more nodes cut by ~{token_budget}-token budget)"
         )
     return output
 
@@ -2011,6 +2056,8 @@ def _query_graph_text(
     seed_root: Path | None = None,
     demote_docs: bool = True,
 ) -> str:
+    if not isinstance(question, str):
+        return "error: question must be a string"
     # Explicit start nodes: an external ranker -- embeddings, a learned
     # retriever, grep -- can choose where the traversal begins instead of the
     # question's keyword matches. Each value resolves exactly as `affected`
@@ -2424,7 +2471,8 @@ def _find_node_tiers(
         if path_part and symbol_part:
             scoped = _resolve_path_scoped_symbol(G, path_part, symbol_part)
             if scoped:
-                return scoped, [], [], []
+                scoped, ctors = _split_own_constructors(G, symbol_part, scoped)
+                return scoped, [], ctors, []
 
     # A dotted Python symbol (`pkg.mod.func`, or the `pkg.mod:func` entry-point
     # form) names a module path plus a symbol. Tokenized as-is it matches no
@@ -2505,6 +2553,10 @@ def _find_node_tiers(
             prefix = [nid for nid in exact if nid != same_case[0]] + prefix
             exact = same_case
 
+    # `Impl` names the class, not also the constructor that shares its name.
+    exact, ctors = _split_own_constructors(G, label, exact)
+    prefix = ctors + prefix
+
     if source_exact:
         query_basename = _strip_diacritics(Path(label).name).lower()
         preferred = []
@@ -2520,6 +2572,30 @@ def _find_node_tiers(
             source_exact = preferred + [nid for nid in source_exact if nid != preferred[0]]
 
     return source_exact, exact, prefix, substring
+
+
+def _split_own_constructors(
+    G: nx.Graph, symbol: str, tier: list[str]
+) -> tuple[list[str], list[str]]:
+    """``(tier without them, constructors)``: the constructors in *tier* whose own type is in it too.
+
+    A Java or C# constructor carries its type's name, so the bare name `Impl`
+    (or `Impl.java::Impl`) tied the class with its constructor and every lookup
+    was refused (#5920). The name means the type; its constructors move one
+    tier down and stay reachable by `Impl.Impl` or their node id. A query
+    written as a call or member (`.Impl()`) is left as it was.
+    """
+    if len(tier) < 2 or symbol.strip().startswith(".") or "(" in symbol:
+        return tier, []
+    in_tier = set(tier)
+    ctors = [
+        nid for nid in tier
+        if (G.nodes[nid].get("metadata") or {}).get("kind") == "constructor"
+        and any(owner in in_tier for owner in _membership_neighbors(G, nid, members=False))
+    ]
+    if not ctors:
+        return tier, []
+    return [nid for nid in tier if nid not in ctors], ctors
 
 
 def _find_node(G: nx.Graph, label: str) -> list[str]:
@@ -3093,10 +3169,17 @@ def _import_cycles_text(G: nx.Graph, arguments: dict) -> str:
     without an mcp install)."""
     from graphify.analyze import find_import_cycles, format_import_cycles_text
 
-    raw_max = arguments.get("max_cycle_length")
-    raw_top = arguments.get("top_n")
-    max_cycle_length = max(1, int(5 if raw_max is None else raw_max))
-    top_n = max(0, int(20 if raw_top is None else raw_top))
+    for key, default, min_val in (("max_cycle_length", 5, 1), ("top_n", 20, 0)):
+        if isinstance(arguments.get(key), bool):
+            return f"error: {key} must be an integer"
+    try:
+        max_cycle_length = _int_arg(arguments, "max_cycle_length", 5, min_val=1)
+    except (TypeError, ValueError, OverflowError):
+        return "error: max_cycle_length must be an integer"
+    try:
+        top_n = _int_arg(arguments, "top_n", 20, min_val=0)
+    except (TypeError, ValueError, OverflowError):
+        return "error: top_n must be an integer"
     cycles = find_import_cycles(G, max_cycle_length=max_cycle_length, top_n=top_n)
     return format_import_cycles_text(cycles)
 
@@ -3175,16 +3258,19 @@ def _shortest_path_text(G: nx.Graph, arguments: dict) -> str:
         datas = fwd or bwd
         hop_datas.append(datas)
         forward = bool(fwd)
-        rels = sorted({d.get("relation") for d in datas if d.get("relation")})
+        rels = sorted({str(d.get("relation")) for d in datas if d.get("relation")})
         rel = "/".join(rels) if rels else "related"
         confs = sorted({_confidence_tag(e) for d in datas for e in edge_evidence(d) if e.get("confidence")})
         conf_str = f" [{'/'.join(confs)}]" if confs else ""
         if i == 0:
-            segments.append(G.nodes[u].get("label", u))
+            raw_u = G.nodes[u].get("label")
+            segments.append(str(u) if raw_u is None or raw_u == "" else str(raw_u))
+        raw_v = G.nodes[v].get("label")
+        v_label = str(v) if raw_v is None or raw_v == "" else str(raw_v)
         if forward:
-            segments.append(f"--{rel}{conf_str}--> {G.nodes[v].get('label', v)}")
+            segments.append(f"--{rel}{conf_str}--> {v_label}")
         else:
-            segments.append(f"<--{rel}{conf_str}-- {G.nodes[v].get('label', v)}")
+            segments.append(f"<--{rel}{conf_str}-- {v_label}")
     prefix = ("\n".join(warnings) + "\n") if warnings else ""
     summary = _path_confidence_line(hop_datas)
     if n_routes > 1 and summary:
@@ -3591,10 +3677,16 @@ def _build_server(graph_path: str):
     def _tool_query_graph(arguments: dict) -> str:
         import time as _time
         from graphify import querylog
-        question = arguments["question"]
+        question = arguments.get("question")
+        if not isinstance(question, str):
+            return "error: question must be a string"
         mode = arguments.get("mode") or "bfs"
-        depth = _int_arg(arguments, "depth", 3, min_val=1, max_val=6)
-        budget = _int_arg(arguments, "token_budget", 2000, min_val=1)
+        depth, err = _safe_int_arg(arguments, "depth", 3, min_val=1, max_val=6)
+        if err is not None:
+            return err
+        budget, err = _safe_int_arg(arguments, "token_budget", 2000, min_val=1)
+        if err is not None:
+            return err
         context_filter = arguments.get("context_filter")
         raw_demote = arguments.get("demote_docs")
         demote_docs = True if raw_demote is None else raw_demote
@@ -3651,10 +3743,9 @@ def _build_server(graph_path: str):
         target = arguments.get("target")
         if not isinstance(target, str) or not target.strip():
             return "Provide a target (node id, label or file path)."
-        try:
-            depth = _int_arg(arguments, "depth", 2, min_val=1, max_val=6)
-        except (TypeError, ValueError):
-            return "error: depth must be an integer"
+        depth, err = _safe_int_arg(arguments, "depth", 2, min_val=1, max_val=6)
+        if err is not None:
+            return err
         relations = arguments.get("relations")
         if isinstance(relations, str):
             relations = [relations]
@@ -3730,7 +3821,9 @@ def _build_server(graph_path: str):
         if nid is None:
             return err
         d = G.nodes[nid]
-        max_chars = _int_arg(arguments, "max_chars", DEFAULT_MAX_CHARS, min_val=1)
+        max_chars, err = _safe_int_arg(arguments, "max_chars", DEFAULT_MAX_CHARS, min_val=1)
+        if err is not None:
+            return err
         section, reason = read_section(d, section_root(Path(active_graph_path)), max_chars)
         if section is None:
             return sanitize_label(reason)
@@ -3747,13 +3840,21 @@ def _build_server(graph_path: str):
             return err
         lines = [f"Neighbors of {sanitize_label(G.nodes[nid].get('label', nid))}:"]
         lines.extend(_neighbor_lines(G, nid, rel_filter))
-        budget = _int_arg(arguments, "token_budget", 2000, min_val=1)
+        budget, err = _safe_int_arg(arguments, "token_budget", 2000, min_val=1)
+        if err is not None:
+            return err
         return _cut_lines_to_budget(
             lines, budget, "Narrow with relation_filter or use get_node for a specific symbol"
         )
 
     def _tool_get_community(arguments: dict) -> str:
-        cid = int(arguments["community_id"])
+        raw_cid = arguments.get("community_id")
+        if raw_cid is None or isinstance(raw_cid, bool):
+            return "error: community_id must be an integer"
+        try:
+            cid = int(raw_cid)
+        except (TypeError, ValueError, OverflowError):
+            return "error: community_id must be an integer"
         nodes = communities.get(cid, [])
         if not nodes:
             return f"Community {cid} not found."
@@ -3766,7 +3867,9 @@ def _build_server(graph_path: str):
                 f"  {sanitize_label(d.get('label', n))} "
                 f"[{sanitize_label(str(d.get('source_file', '')))}]"
             )
-        budget = _int_arg(arguments, "token_budget", 2000, min_val=1)
+        budget, err = _safe_int_arg(arguments, "token_budget", 2000, min_val=1)
+        if err is not None:
+            return err
         return _cut_lines_to_budget(
             lines, budget, "Raise token_budget or use get_node for specific members"
         )
@@ -3774,10 +3877,24 @@ def _build_server(graph_path: str):
     def _tool_god_nodes(arguments: dict) -> str:
         from graphify.analyze import god_nodes as _god_nodes
         _pct = arguments.get("exclude_hubs_percentile")
-        top_n = _int_arg(arguments, "top_n", 10, min_val=0)
+        pct_val: float | None = None
+        if _pct is not None:
+            if isinstance(_pct, bool):
+                return "error: exclude_hubs_percentile must be a number"
+            try:
+                pct_val = float(_pct)
+            except (TypeError, ValueError, OverflowError):
+                return "error: exclude_hubs_percentile must be a number"
+            if not math.isfinite(pct_val):
+                return "error: exclude_hubs_percentile must be a finite number"
+            if pct_val < 0 or pct_val > 100:
+                return "error: exclude_hubs_percentile must be between 0 and 100"
+        top_n, err = _safe_int_arg(arguments, "top_n", 10, min_val=0)
+        if err is not None:
+            return err
         nodes = _god_nodes(
             G, top_n=top_n,
-            exclude_hubs_percentile=float(_pct) if _pct is not None else None,
+            exclude_hubs_percentile=pct_val,
         )
         lines = ["God nodes (most connected):"]
         lines += [f"  {i}. {n['label']} - {n['degree']} edges" for i, n in enumerate(nodes, 1)]
@@ -3842,7 +3959,15 @@ def _build_server(graph_path: str):
 
     def _tool_get_pr_impact(arguments: dict) -> str:
         from graphify.prs import fetch_pr_files, compute_pr_impact, _gh, _parse_ci
-        number = int(arguments["pr_number"])
+        raw_pr = arguments.get("pr_number")
+        if raw_pr is None or isinstance(raw_pr, bool):
+            return "error: pr_number must be a positive integer"
+        try:
+            number = int(raw_pr)
+        except (TypeError, ValueError, OverflowError):
+            return "error: pr_number must be a positive integer"
+        if number < 1:
+            return "error: pr_number must be a positive integer"
         repo = arguments.get("repo") or None
         gh_cwd = None if repo else _graph_root()
         # Use gh pr view directly — works for any base branch, not just the default
@@ -3955,14 +4080,23 @@ def _build_server(graph_path: str):
         ]
 
     async def read_resource(uri: AnyUrl) -> str:
-        await _warm_graph(None)
-        _select_graph(None)  # resources read the server's default graph
         uri_str = str(uri)
+        # graphify://report reads a markdown file from disk — works without a graph.
+        # Use _default_graph_path (not active_graph_path, which may have been mutated
+        # by a prior project-specific tool call).
         if uri_str == "graphify://report":
-            report_path = Path(active_graph_path).parent / "GRAPH_REPORT.md"
+            report_path = Path(_default_graph_path).parent / "GRAPH_REPORT.md"
             if report_path.exists():
                 return report_path.read_text(encoding="utf-8")
             return "GRAPH_REPORT.md not found. Run graphify extract first."
+        # All other resources need a loaded graph.
+        try:
+            await _warm_graph(None)
+            _select_graph(None)  # resources read the server's default graph
+        except (OSError, RuntimeError):
+            return "No graph loaded. Run graphify extract to generate graphify-out/graph.json first."
+        if G is None:
+            return "No graph loaded. Run graphify extract to generate graphify-out/graph.json first."
         if uri_str == "graphify://stats":
             return _tool_graph_stats({})
         if uri_str == "graphify://god-nodes":

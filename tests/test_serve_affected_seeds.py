@@ -188,3 +188,56 @@ def test_affected_without_any_graph_is_an_error_not_a_crash(tmp_path):
         ok = _call(client, headers, "affected", {"target": "helper()", "project_path": str(project)}, 3)
         assert ok.startswith("Affected nodes for helper()")
         assert "run_app()" in ok
+
+
+def test_mcp_tools_reject_malformed_numeric_arguments(mcp):
+    client, headers = mcp
+    assert "error: depth must be an integer" in _call(
+        client, headers, "query_graph", {"question": "helper", "depth": "bad"}, 2
+    )
+    assert "error: token_budget must be an integer" in _call(
+        client, headers, "query_graph", {"question": "helper", "token_budget": True}, 3
+    )
+    assert "error: community_id must be an integer" in _call(
+        client, headers, "get_community", {}, 4
+    )
+    assert "error: community_id must be an integer" in _call(
+        client, headers, "get_community", {"community_id": "bad"}, 5
+    )
+    assert "error: top_n must be an integer" in _call(
+        client, headers, "god_nodes", {"top_n": "bad"}, 6
+    )
+    assert "error: exclude_hubs_percentile must be a number" in _call(
+        client, headers, "god_nodes", {"exclude_hubs_percentile": "bad"}, 7
+    )
+    assert "error: exclude_hubs_percentile must be between 0 and 100" in _call(
+        client, headers, "god_nodes", {"exclude_hubs_percentile": 150}, 8
+    )
+    assert "error: exclude_hubs_percentile must be between 0 and 100" in _call(
+        client, headers, "god_nodes", {"exclude_hubs_percentile": -1}, 9
+    )
+    for req_id, bad_depth in enumerate((True, False, "bad"), 10):
+        assert "error: depth must be an integer" in _call(
+            client, headers, "affected", {"target": "helper()", "depth": bad_depth}, req_id
+        )
+
+
+def test_get_pr_impact_rejects_invalid_pr_number_without_calling_gh(mcp, monkeypatch):
+    from graphify import prs as prs_mod
+
+    monkeypatch.setattr(
+        prs_mod, "_gh", lambda *a, **k: (_ for _ in ()).throw(AssertionError("_gh should not run"))
+    )
+    client, headers = mcp
+    for req_id, args in enumerate([{}, {"pr_number": "abc"}, {"pr_number": 0}, {"pr_number": -1}, {"pr_number": True}], 10):
+        assert "error: pr_number must be a positive integer" in _call(
+            client, headers, "get_pr_impact", args, req_id
+        )
+
+
+def test_query_graph_rejects_missing_or_non_string_question(mcp):
+    client, headers = mcp
+    for req_id, args in enumerate([{}, {"question": None}, {"question": 123}, {"question": ["a"]}], 10):
+        assert "error: question must be a string" in _call(
+            client, headers, "query_graph", args, req_id
+        )

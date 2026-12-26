@@ -328,6 +328,130 @@ def test_resolve_python_import_guided_calls_emits_extracted_edge(tmp_path: Path)
     ]
 
 
+def test_resolve_python_import_guided_calls_preserves_distinct_call_sites(tmp_path: Path) -> None:
+    """Issue #6218: multiple calls to an imported alias from one caller must keep
+    one edge per distinct source_location while still deduplicating identical sites.
+    """
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    api = pkg / "api.py"
+    caller = pkg / "t.py"
+    api.write_text("def leaf(value):\n    return value\n", encoding="utf-8")
+    caller.write_text(
+        "from pkg.api import leaf as subject\n\ndef test_leaf():\n    subject(1)\n    return subject(2)\n",
+        encoding="utf-8",
+    )
+
+    per_file = [
+        {"raw_calls": []},
+        {
+            "raw_calls": [
+                {
+                    "caller_nid": "pkg_t_test_leaf",
+                    "callee": "subject",
+                    "is_member_call": False,
+                    "source_file": str(caller),
+                    "source_location": "L4",
+                },
+                {
+                    "caller_nid": "pkg_t_test_leaf",
+                    "callee": "subject",
+                    "is_member_call": False,
+                    "source_file": str(caller),
+                    "source_location": "L5",
+                },
+                {
+                    "caller_nid": "pkg_t_test_leaf",
+                    "callee": "subject",
+                    "is_member_call": False,
+                    "source_file": str(caller),
+                    "source_location": "L4",
+                },
+            ]
+        },
+    ]
+    nodes = [
+        {"id": "pkg_t_test_leaf", "label": "test_leaf()", "file_type": "code", "source_file": str(caller)},
+        {"id": "pkg_api_leaf", "label": "leaf()", "file_type": "code", "source_file": str(api)},
+    ]
+
+    edges = resolve_python_import_guided_calls(per_file, [api, caller], nodes, [])
+
+    assert [(e["source"], e["target"], e["relation"], e["source_location"]) for e in edges] == [
+        ("pkg_t_test_leaf", "pkg_api_leaf", "calls", "L4"),
+        ("pkg_t_test_leaf", "pkg_api_leaf", "calls", "L5"),
+    ]
+    assert resolve_python_import_guided_calls(per_file, [api, caller], nodes, edges) == []
+
+
+def test_resolve_python_import_guided_calls_skips_when_locationless_edge_exists(
+    tmp_path: Path,
+) -> None:
+    """PR #6220 risk finding: a pre-existing calls edge without source_location
+    covers the (caller, target) pair and must not be duplicated by located calls,
+    while a located existing edge still allows other call sites to be emitted.
+    """
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    api = pkg / "api.py"
+    caller = pkg / "t.py"
+    api.write_text("def leaf(value):\n    return value\n", encoding="utf-8")
+    caller.write_text(
+        "from pkg.api import leaf as subject\n\ndef test_leaf():\n    subject(1)\n    return subject(2)\n",
+        encoding="utf-8",
+    )
+
+    per_file = [
+        {"raw_calls": []},
+        {
+            "raw_calls": [
+                {
+                    "caller_nid": "pkg_t_test_leaf",
+                    "callee": "subject",
+                    "is_member_call": False,
+                    "source_file": str(caller),
+                    "source_location": "L4",
+                },
+                {
+                    "caller_nid": "pkg_t_test_leaf",
+                    "callee": "subject",
+                    "is_member_call": False,
+                    "source_file": str(caller),
+                    "source_location": "L5",
+                },
+            ]
+        },
+    ]
+    nodes = [
+        {"id": "pkg_t_test_leaf", "label": "test_leaf()", "file_type": "code", "source_file": str(caller)},
+        {"id": "pkg_api_leaf", "label": "leaf()", "file_type": "code", "source_file": str(api)},
+    ]
+
+    for existing_location_edge in (
+        {"source": "pkg_t_test_leaf", "target": "pkg_api_leaf", "relation": "calls"},
+        {"source": "pkg_t_test_leaf", "target": "pkg_api_leaf", "relation": "calls", "source_location": ""},
+        {"source": "pkg_t_test_leaf", "target": "pkg_api_leaf", "relation": "calls", "source_location": None},
+    ):
+        assert resolve_python_import_guided_calls(per_file, [api, caller], nodes, [existing_location_edge]) == []
+
+    # A located existing edge only deduplicates its own site; L5 is still preserved.
+    located_existing = [
+        {"source": "pkg_t_test_leaf", "target": "pkg_api_leaf", "relation": "calls", "source_location": "L4"}
+    ]
+    after_located = resolve_python_import_guided_calls(per_file, [api, caller], nodes, located_existing)
+    assert [(e["source"], e["target"], e["relation"], e["source_location"]) for e in after_located] == [
+        ("pkg_t_test_leaf", "pkg_api_leaf", "calls", "L5"),
+    ]
+
+    # A locationless non-calls edge must not suppress calls edges.
+    non_call_existing = [{"source": "pkg_t_test_leaf", "target": "pkg_api_leaf", "relation": "contains"}]
+    after_non_call = resolve_python_import_guided_calls(per_file, [api, caller], nodes, non_call_existing)
+    assert [(e["source"], e["target"], e["relation"], e["source_location"]) for e in after_non_call] == [
+        ("pkg_t_test_leaf", "pkg_api_leaf", "calls", "L4"),
+        ("pkg_t_test_leaf", "pkg_api_leaf", "calls", "L5"),
+    ]
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # ── Bash source edges resolver tests ──────────────────────────────────────────
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -733,6 +857,104 @@ def test_bash_sibling_pool_transitive_cycles_and_incremental_context(tmp_path: P
     incr_calls = {(e["source"], e["target"]) for e in incr["edges"] if e.get("relation") == "calls"}
     assert ("lib_a_greet", "lib_b_shout") in incr_calls
     assert ("lib_a_again", "lib_b_shout") in incr_calls
+
+
+def test_bash_caller_var_multicaller_conflict_poison_agreement_and_cycle(tmp_path: Path) -> None:
+    """#5563: multi-caller conflict (direct or transitive) and poison fail closed;
+    un-poisoned missing caller + canonical path agreement resolve; cycles terminate."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "target.sh").write_text("t_fn() { :; }\n", encoding="utf-8")
+    (tmp_path / "b" / "target.sh").write_text("t_fn() { :; }\n", encoding="utf-8")
+    shared = tmp_path / "shared.sh"
+    shared.write_text('. "$ROOT/target.sh"\n', encoding="utf-8")
+    c1 = tmp_path / "c1.sh"
+    c2 = tmp_path / "c2.sh"
+    top2 = tmp_path / "top2.sh"
+    for f in (c1, c2, top2):
+        f.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+
+    # 1. Direct caller sets /a, second un-poisoned caller never mentions ROOT -> resolves /a.
+    edges_agree = resolve_bash_source_edges(
+        [
+            {"nodes": [], "raw_calls": [], "bash_sources": [{"target_path": "./shared.sh", "var_bases": {"ROOT": str(tmp_path / "a")}}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": [{"target_path": "./shared.sh"}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": [], "bash_var_sources": [{"var_name": "ROOT", "suffix": "target.sh", "dirname": False}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": []},
+        ],
+        [c1, c2, shared, tmp_path / "a" / "target.sh"],
+        tmp_path,
+    )
+    assert any(e["source"] == "shared" and e["target"] == "a_target" for e in edges_agree), edges_agree
+
+    # 2. Equivalent path spellings (e.g. a/.) resolve as one canonical identity.
+    edges_canon = resolve_bash_source_edges(
+        [
+            {"nodes": [], "raw_calls": [], "bash_sources": [{"target_path": "./shared.sh", "var_bases": {"ROOT": str(tmp_path / "a")}}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": [{"target_path": "./shared.sh", "var_bases": {"ROOT": str(tmp_path / "a" / ".")}}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": [], "bash_var_sources": [{"var_name": "ROOT", "suffix": "target.sh", "dirname": False}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": []},
+        ],
+        [c1, c2, shared, tmp_path / "a" / "target.sh"],
+        tmp_path,
+    )
+    assert any(e["source"] == "shared" and e["target"] == "a_target" for e in edges_canon), edges_canon
+
+    # 3. Transitive conflict (c1 -> /a, top2 -> /b -> c2 -> shared) -> fail closed.
+    edges_conflict = resolve_bash_source_edges(
+        [
+            {"nodes": [], "raw_calls": [], "bash_sources": [{"target_path": "./shared.sh", "var_bases": {"ROOT": str(tmp_path / "a")}}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": [{"target_path": "./c2.sh", "var_bases": {"ROOT": str(tmp_path / "b")}}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": [{"target_path": "./shared.sh"}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": [], "bash_var_sources": [{"var_name": "ROOT", "suffix": "target.sh", "dirname": False}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": []},
+            {"nodes": [], "raw_calls": [], "bash_sources": []},
+        ],
+        [c1, top2, c2, shared, tmp_path / "a" / "target.sh", tmp_path / "b" / "target.sh"],
+        tmp_path,
+    )
+    assert not any(e["source"] == "shared" for e in edges_conflict), edges_conflict
+
+    # 4. Transitive poison (c1 -> /a, top2 blocks ROOT -> c2 -> shared) -> fail closed.
+    edges_poison = resolve_bash_source_edges(
+        [
+            {"nodes": [], "raw_calls": [], "bash_sources": [{"target_path": "./shared.sh", "var_bases": {"ROOT": str(tmp_path / "a")}}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": [{"target_path": "./c2.sh", "blocked_vars": ["ROOT"]}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": [{"target_path": "./shared.sh"}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": [], "bash_var_sources": [{"var_name": "ROOT", "suffix": "target.sh", "dirname": False}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": []},
+        ],
+        [c1, top2, c2, shared, tmp_path / "a" / "target.sh"],
+        tmp_path,
+    )
+    assert not any(e["source"] == "shared" for e in edges_poison), edges_poison
+
+    # 5. Cycle guard + $(dirname "$VAR") resolution via caller var.
+    cyc_a = tmp_path / "cyc_a.sh"
+    cyc_b = tmp_path / "cyc_b.sh"
+    (tmp_path / "a" / "sub").mkdir()
+    cyc_a.write_text("#!/bin/bash\n", encoding="utf-8")
+    cyc_b.write_text("#!/bin/bash\n", encoding="utf-8")
+    edges_cycle = resolve_bash_source_edges(
+        [
+            {"nodes": [], "raw_calls": [], "bash_sources": [{"target_path": "./cyc_a.sh", "var_bases": {"ROOT": str(tmp_path / "a" / "sub")}}]},
+            {"nodes": [], "raw_calls": [], "bash_sources": [{"target_path": "./cyc_b.sh"}]},
+            {
+                "nodes": [],
+                "raw_calls": [],
+                "bash_sources": [{"target_path": "./cyc_a.sh"}],
+                "bash_var_sources": [
+                    {"var_name": "ROOT", "suffix": "target.sh", "dirname": True},
+                    "bad-entry",
+                    {"var_name": None, "suffix": "../evil.sh"},
+                ],
+            },
+            {"nodes": [], "raw_calls": [], "bash_sources": []},
+        ],
+        [c1, cyc_a, cyc_b, tmp_path / "a" / "target.sh"],
+        tmp_path,
+    )
+    assert any(e["source"] == "cyc_b" and e["target"] == "a_target" for e in edges_cycle), edges_cycle
 
 
 def test_bash_make_id_identical_to_make_id() -> None:

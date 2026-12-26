@@ -2,6 +2,261 @@
 
 Full release notes with details on each version: [GitHub Releases](https://github.com/Graphify-Labs/graphify/releases)
 
+## 0.9.133 (2026-12-23)
+
+A resolver-accuracy and incremental-correctness release across Rust, Kotlin, Java, C#, Objective-C, Pascal, Python, TypeScript/JavaScript and PHP, plus a set of watch/incremental fixes. The Rust, Kotlin, Java, C#, Objective-C, Pascal and Python extractor changes alter extraction output, so the AST cache schema bumps (70 to 71) and those inputs re-extract on the first build after upgrading; the TS/JS fixes and the watch/incremental fixes need no rebuild.
+
+### Rust
+- **rust** method calls resolve on struct-literal receivers (`Foo { .. }.m()`) (#6243) and on chained factory receivers (`Builder::new().build().run()`, including blocklisted builder terminals) (#6245). Thanks @Gaurav-meena95.
+
+### Kotlin
+- **kotlin** same-file object calls resolve through their declared owner (#6234) and chained calls no longer bind to unrelated anonymous objects (#6235); a function parameter that shadows a member call is respected (#6237). Thanks @xiongjianxu. `super.method()` calls resolve along the base chain (#6238, thanks @Gaurav-meena95).
+
+### Java
+- **java** qualified constructor calls resolve through the declaring type (#6254, thanks @xiongjianxu), and method calls on package-qualified enum constants resolve (#6187, thanks @Gaurav-meena95).
+
+### C#
+- **csharp** calls in field and property initializers are credited to the enclosing class (#6262, thanks @FazeelUsmani).
+
+### Objective-C
+- **objc** the receiver is checked before dot syntax is linked to a sibling getter (#6252), and getter reads stay separate from explicit message sends (#6253). Thanks @xiongjianxu.
+
+### Pascal
+- **pascal** the regex fallback handles bodyless classes, class-of references, and implementation types (#6257, thanks @kvnloo).
+
+### Python
+- **python** a parameter or local named like an imported module is no longer treated as that module (#6169, thanks @koustavx08); external imports are respected when resolving annotation references (#6176, thanks @Rishi94523); submodule imports and calls from from-imports resolve (#6197, thanks @Gaurav-meena95); and distinct import-guided call sites are preserved (#6220, thanks @samonide).
+
+### TypeScript / JavaScript
+- **ts/js** `export * as` namespace member calls resolve (#6090), namespace-qualified heritage clauses resolve (#6145) — thanks @Gaurav-meena95 — and a capitalized `this` field resolves through its declared type (#6124, thanks @saad1mtiaz).
+
+### PHP
+- **php** `$this->prop->m()` no longer self-binds (#6085, thanks @Yi-111-a).
+
+### Incremental & watch
+- **watch** JVM supertypes resolve against unchanged files on an incremental rebuild (#6201, thanks @noahkwon-web); Java imports are revisited when a same-named file is added (#6236, thanks @xiongjianxu) and importers refresh after a Java provider declaration edit (#6271, thanks @Samearth17); JS/TS resolution-input invalidation is scoped to the enclosing root (#6200, thanks @sawgatio); a source that never parses no longer blocks the manifest after a JS/TS resolver change (#6260, thanks @FazeelUsmani); an unchanged SQL referrer re-extracts when the file defining its table is deleted (#6276) and a re-extracted Python importer's `uses` edge resolves against unchanged modules (#6278) and a TS/JS static-factory receiver stays typed across a run (#6274) — thanks @0xkaushik-ai. Exact graph comparisons reuse serialized records (#6177, thanks @Rishi94523), and Python alias and wrapper transitions gain update coverage (#6261, thanks @zzaratustraa).
+
+## 0.9.132 (2026-12-20)
+
+A large resolver-accuracy release across Go, Kotlin, PHP, Python, TypeScript/JavaScript, Rust and Markdown, plus terse/query/analyze refinements. The Go, Kotlin, PHP, Python and Markdown extractor changes alter extraction output, so the AST cache schema bumps (68 to 70) and those inputs re-extract on the first build after upgrading; the TS/JS fixes, the Rust and incremental fixes, and the query/analyze/HTML changes need no rebuild.
+
+### Go
+- **go** method calls resolve on composite-literal receivers (`Greeter{}.Greet()`, `(&Greeter{}).M()`, cross-package) (#6194, thanks @Gaurav-meena95) and on factory-typed or chained receivers (`x := pkg.NewFoo(); x.M()`, `pkg.NewBase().Ping()`) via the factory's return type (#6058, thanks @Gaurav-meena95); a method value stored in a composite literal, map, struct or select receive is traced as an indirect call (#6121, thanks @githubber-me); `Service` and `service` stay distinct types in the package fold (#6165, thanks @ayushcodes10); cross-file associated function calls resolve in Rust too (#6195, thanks @Gaurav-meena95). A Go file's same-package referrers re-extract when a declaration they use appears or goes (#6123, thanks @0xkaushik-ai).
+
+### Kotlin
+- **kotlin** each overload in a class gets its own node so delegating overloads and self-recursion no longer collapse (#6118, thanks @lumpen-mya); a file using an explicit backing field (`field =`) is recovered (#6181, thanks @kayb28); local-function calls are attributed to the enclosing function (#6186, thanks @kayb28); a typealias emits a reference edge to its target type (#6221, thanks @samonide); and method calls on enum constants resolve (#6188, thanks @Gaurav-meena95).
+
+### PHP
+- **php** `self::`/`static::`/`parent::`/`$this` resolve to the enclosing method's class inside closures (#6084, thanks @FazeelUsmani); and a nullsafe `$obj?->method()` resolves while a typed receiver binds by scope, so it no longer over-binds to an unrelated same-named method or emits a false self-loop (#6125, thanks @FazeelUsmani).
+
+### Python
+- **python** a name bound by `with`/`except`/`match` or a function-local import no longer fabricates a false indirect call to a same-named module function (#6166, thanks @koustavx08); `pkg.mod.f()` resolves after a plain `import pkg.mod` (#6168, thanks @koustavx08); every module-level rebinding of a re-exported name is counted (#6079, thanks @FazeelUsmani); and unchanged importer files refresh when a package's exports change (#6119, thanks @githubber-me).
+
+### TypeScript / JavaScript
+- **ts/js** `super.method()` (#6055), inherited `this.method()` (#6056), and chained `new Class().method()` (#6057) calls resolve across the base chain. Thanks @Gaurav-meena95.
+
+### Markdown & docs
+- **markdown** a `#` heading inside an HTML comment is no longer treated as a heading (#6167, thanks @koustavx08), and an author-declared `name:: [[Target]]` wikilink predicate is retained on the reference edge (#6072, thanks @azizur100389).
+- **html** community labels can be grouped by their first word in the exported dashboard (#6073, thanks @azizur100389).
+
+### Terse / query / analyze
+- **terse** `tests` counts calls to a type's members (#6183), and a partial-extraction record is persisted on the file node and surfaced in `def`/`outline` (#6182). Thanks @kayb28.
+- **query** compound identifiers named in words are seeded for better recall (#6185, thanks @kayb28).
+- **analyze** `god_nodes` excludes document/paper/image nodes (#6184, thanks @kayb28).
+
+## 0.9.131 (2026-12-18)
+
+A security-and-robustness pass plus compiled-language resolver accuracy. The Objective-C, Kotlin, Java and C++ extractor changes alter extraction output, so the AST cache schema bumps (67 to 68) and those inputs re-extract on the first build after upgrading; everything else (the security, validation, cluster, serve, wiki and build fixes, and the Java enum / C# / Arduino changes) needs no rebuild.
+
+### Security
+- **security** document text is redacted of secrets before it reaches an extraction backend (#6087, thanks @ayushcodes10); `validate_url` redacts embedded credentials from its error messages (including the scheme-rejection branch) and closes SSRF gaps — trailing-dot metadata hosts, unparseable resolved IPs, and the CONNECT tunnel host (#6100, thanks @SUBHA22-CODER); and `_clone_repo` validates GitHub URLs with an anchored allowlist and blocks path traversal, closing an arbitrary-host clone and a git `ext::` remote-helper RCE (#6047, thanks @RealThanhNguyxn).
+
+### Robustness and validation
+- **cache** `save_cached` closes its file descriptor exactly once (no double-close of a fd another thread may have reused) and guards against short writes (#6097, thanks @SUBHA22-CODER).
+- **cluster** the topology hash uses modular addition instead of a self-cancelling XOR (label bumped to v2), and the Leiden/cache guards reject non-list cached nodes, validate `GRAPHIFY_AMBIGUOUS_SCALE`, and clamp `exclude_hubs_percentile` (#6102, thanks @SUBHA22-CODER).
+- **serve/cli/analyze** input validation across the MCP tools and CLI: `read_resource` guards an unloaded graph (#6101, thanks @SUBHA22-CODER); `exclude_hubs_percentile` (#6037), `pr_number` (#6038), `question` (#6041), and `affected` depth (#6042) are validated in the MCP tools; and `affected`/`god-nodes`/`cycles` reject missing flag values (#6048, #6049, #6050) — thanks @Gaurav-meena95. `--graph` form handling tolerant parsing and bridge-node suggestion ordering are fixed (#6010, thanks @Shreyashgol).
+- **guards** a null `defaultBranchRef` (#6013, thanks @Shreyashgol), a None docx paragraph style (#6092), a null/non-string wiki label (#6149, thanks @CJstate), and a null/non-dict tsconfig field (#6054, thanks @luxiaoyu070) all fail closed instead of aborting; a repo removal prunes dangling hyperedge members (#6093) and the call-flow Mermaid size cap is raised (#6096) — thanks @DevChiniwala. Tests whose optional grammar or library is missing now skip instead of erroring (#6135, thanks @Alexdel909).
+
+### Extractor fixes
+- **objective-c** a message resolves by receiver owner and selector (arity/case-exact), so a selector shared with a sibling class no longer emits a duplicate or wrong-class edge (#6104); an enum-only header (NS_ENUM, no `@interface`) is extracted instead of failing as C (#6114); and an enumerator carrying an `__attribute__` keeps the whole enum body (#6116). Thanks @xiongjianxu.
+- **kotlin** a call receiver under a `!` prefix keeps its edge (#6112), a bare `class X : Base` supertype is emitted as inheritance (#6110), and a call through a foreign-typed factory result no longer fabricates a self-recursion edge (#6106). Thanks @xiongjianxu.
+- **java** a package-qualified static call (`app.Util.add()`) resolves (#6099), an interface/class supertype binds to its real definition rather than an anonymous same-named class (#6108, thanks @xiongjianxu), calls in field initializers and `{}`/`static {}` blocks are credited to the class (#6132, thanks @FazeelUsmani), and a method call on an enum constant resolves (#6146). Thanks @Gaurav-meena95.
+- **c++** a cross-file `ns::func()` call binds to the unique namespace-qualified free function (#6098, thanks @Gaurav-meena95), calls in a constructor's initializer list are credited to the constructor (#6131, thanks @FazeelUsmani), and Arduino `.ino` sketches are extracted as plain C++ (#6148, thanks @ayushcodes10).
+- **c#** a duplicate type definition resolves to the referrer's own checkout (#6152, thanks @bobthearsonist).
+
+## 0.9.130 (2026-12-13)
+
+A batch of extractor-accuracy and graph-integrity fixes across Java, Go, Python, C/C++, SQL, JavaScript and Markdown, plus build/export correctness. The Java overload-arity, Python repeated-call-site, Go embedded-method, C/C++ macro-body, SQL DO-block and Markdown image-reference changes alter extraction output, so the AST cache schema bumps (66 to 67) and those inputs re-extract on the first build after upgrading; everything else needs no rebuild.
+
+### Extractor fixes
+- **java** a call never binds an overload its arity rules out — the fallback picks the first-declared overload among those whose arity can take the call (#5968, thanks @ishyverma); a `java.lang` annotation (`@Override`, `@Deprecated`, ...) is dropped from references only once it is still a sourceless stub after resolution, so a project annotation of the same name keeps its edge (#5970, thanks @ishyverma); and a simple same-package type name resolves through enclosing type scopes then package level (JLS 6.4.1), removing the file-order nondeterminism (#5998, thanks @crubn).
+- **go** a method call through an embedded type resolves to the promoted method (shallowest-depth, exactly-one, field-hides-method, opaque outside the type) (#6031, thanks @FazeelUsmani).
+- **python** a function that calls the same callee more than once keeps every call site instead of collapsing them to one (#5969, thanks @rajeshkumarsecure); and `pkg.Name()` resolves through a name re-exported in the package's `__init__.py`, fail-closed on ambiguity (#6030, thanks @FazeelUsmani).
+- **c/c++** a function-like block macro the grammar misparses inside a body has its inner calls walked with the enclosing function instead of dropped (#6006, thanks @Yi-111-a).
+- **sql** a routine created right after a `DO $$...$$` block takes its line from its own name rather than the merged node's start (#6046, thanks @ayushcodes10).
+- **javascript** a workspace export pointing into a dot-prefixed build output dir (`.build/`, `.dist/`, `.out/`) or a `dist/src/` nesting resolves to the source file (#5957, thanks @Deepjyoti-Sarmah).
+- **markdown** an embedded image is recorded as a citable file reference (#5887, thanks @ayushcodes10); and a path-qualified mention (`File.cs::Widget`) prefers the class over its same-named constructor (#5883, thanks @Gaurav-meena95).
+
+### Graph integrity
+- **build** both directions of a mutual call stay visible in undirected builds — the dropped leg is stamped as a `reverse_call` and surfaced through callers/callees/chain and the cli path/explain traversal (#5966, thanks @somdipto).
+- **extract** the `--no-cluster` exclusion path prunes dangling members from surviving hyperedges, drops emptied hyperedges, and prunes the nested `graph.hyperedges` slot (#5961, thanks @somdipto).
+- **serve** a bare class-name query resolves to the class instead of tying with its constructor (#5971, thanks @ishyverma).
+- **pg_introspect** FK DDL is emitted right after the tables so an unparseable view body can no longer swallow the following FK `ALTER TABLE`s and drop their references edges (#6040, thanks @oolonek).
+
+### LLM extraction
+- **llm** an edge or hyperedge whose endpoints are not all AST-derived is never stamped EXTRACTED confidence (#6045, thanks @ayushcodes10); and counter-id rationale stubs (`_rationale_N`) are dropped from the chunked semantic merge (#5884, thanks @ayushcodes10).
+
+## 0.9.129 (2026-12-09)
+
+More terse-command hardening and a batch of extractor accuracy fixes across Python, Java, Kotlin, TypeScript and JavaScript. The Python (`@overload`-nested, `Cls().m()`), Java (method references, parameter shadowing) and Kotlin (function references) resolver changes alter extraction output, so the AST cache schema bumps (65 to 66) and those inputs re-extract on the first build after upgrading; the JS/TS fixes and the Python package-import fix need no rebuild.
+
+### Terse command fixes
+- **terse** `importers` and `outline` match a file target by its `source_file` rather than symbol labels, preferring an exact file name over stem matches and handling dotted stems and dotted module names (#5952, #5946, #5950, thanks @imsoumya18). `callers --depth` groups each row's descendants under that row's own caller and guards against cycles (#5921, thanks @samyyy2311). `chain` finds a path that returns to a recursive FROM (#5948, thanks @imsoumya18). `tests` now fails closed on an ambiguous name, matching `callers` (#5943, thanks @imsoumya18). Null or empty `_src`/`_tgt` edge markers are ignored (#5905, thanks @Gaurav-meena95), and extra real-rg path cases were added (#5919, thanks @Deepjyoti-Sarmah).
+- **cli** `--graph=PATH` (the equals form) is honored in `section`, `diagnose`, `cluster-only`, `tree` and `export` (#5940, thanks @StuartMVG).
+
+### Extractor fixes
+- **python** an `@overload`-ed nested function is located at its implementation rather than the first stub (#5955, thanks @Fatal777); a method call on a fresh instance (`Cls().m()`) resolves to the class's method, fail-closed when the name is rebound or shadowed (#5927, thanks @ishyverma); and `import pkg` + `pkg.func()` resolves into `pkg/__init__.py` (#5894, thanks @FazeelUsmani).
+- **java** a method reference (`Type::method`, including a qualified `pkg.Type::method`) links to the method it names (#5924), and a parameter hides a same-named field whatever its type (#5925). Thanks @ishyverma.
+- **kotlin** a function reference (`::name`, including inherited and imported functions) links to the function it names, fail-closed on overload or cross-class ambiguity (#5926, thanks @ishyverma).
+- **typescript** `Type.method()` resolves when the corpus has no type table (#5928, thanks @ishyverma), and a receiver assigned from a static factory call is typed so its member calls resolve (#5889, thanks @ayushcodes10).
+- **javascript** a rescued dynamic `import()` specifier with a `?query`/`#fragment` suffix binds to the real module (#5907, thanks @Yi-111-a), and named nested functions see their enclosing function's bindings (#5935, thanks @Deepjyoti-Sarmah).
+
+## 0.9.128 (2026-12-07)
+
+Follow-ups to the new terse lookup commands (a Windows-path fix for the `callers` rg cross-check), Go and Python extractor accuracy, incremental-extraction correctness, and same-output performance work. The Python `@overload` and Go vendored-package/blank-function changes alter extraction output, so the AST cache schema bumps (63 to 65) and those inputs re-extract on the first build after upgrading; everything else needs no rebuild.
+
+### Terse command fixes
+- **terse** the `callers` rg cross-check now handles Windows drive paths and colons in file paths, normalizing both the rg hits and the graph's own call sites so a known caller is never mis-reported as a graph-miss (#5863, thanks @samyyy2311), and runs over the target's whole language family so a cross-extension caller is no longer hidden (#5848, thanks @imsoumya18). The commands are documented in the README (#5885, thanks @Gaurav-meena95).
+- **cli** `--graph=PATH` (the equals form) is honored in `query`, `path` and `explain` (#5898, thanks @StuartMVG).
+
+### Extractor fixes
+- **python** an `@overload`-ed function or method is located at its implementation rather than the first `@overload` stub (#5892, thanks @hementhu).
+- **go** a file under the module-root `vendor/` resolves its package by the import path so member calls into vendored code bind to the real definition (#5837); an imported type is matched against Go declarations only, so a same-named key in a non-Go file no longer makes it ambiguous (#5838); and a file whose declaration is a blank identifier (`func _()`, as in generated `_string.go`) keeps its own file node (#5858). Thanks @Max17190.
+
+### Incremental correctness
+- **incremental** a definition in an unchanged file is kept over a same-id copy minted by an edited file (#5839), collision partners are found for the files the widening itself adds (#5840), and Go `embeds` edges and type constraints are handed to the incremental resolver context (#5841). Thanks @Max17190.
+
+### Performance (same output)
+- **watch** the existing graph is parsed once during reconcile (#5854), and the Markdown link reconcile is skipped when no Markdown was re-extracted (#5853); **labels** index previous community members once when checking saved labels (#5852). Thanks @Max17190.
+
+## 0.9.127 (2026-12-05)
+
+A new set of terse `file:line` lookup commands (with agent instructions that route precise lookups to them), plus twenty-five community pull requests across extractor accuracy, incremental correctness, same-output performance, and robustness. The C++, bash, JavaScript, Python, Dart and Rust extractor changes alter extraction output, so the AST cache schema bumps (62 to 63) and those inputs re-extract on the first build after upgrading; everything else needs no rebuild.
+
+### Features
+- **cli** new terse lookup subcommands that return `file:line` answers in tens of tokens, a cheaper alternative to `graphify query` for precise structural lookups: `graphify def/callers/callees/chain/importers/tests/outline`. `callers` runs an rg cross-check and reports the call sites the graph has no edge for, so a lookup never silently under-reports. The install templates and skill now route precise lookups to these commands and keep `query` for broad "how does this feature span files" questions.
+
+### Extractor fixes
+- **cpp** a project-qualified type reference (`ns::Clock::duration`) binds only to a matching definition instead of over-binding onto an unrelated same-named symbol (#5776, thanks @ishyverma).
+- **bash** a `source` resolves through a variable a loaded file itself sets, last-load-wins and fail-closed on unknown bases (#5775, thanks @ishyverma).
+- **javascript** a `require()` outside a declarator (nested in an expression, an array, or returned) emits an import edge attributed to its enclosing callable (#5799, thanks @ishyverma).
+- **python** a call no longer fabricates an `indirect_call` to an unrelated same-named nested function when an enclosing-function variable shadows the name (#5798, thanks @ishyverma).
+- **csharp** extension calls on a static member (`Category.Modifier.Probe()`) resolve again (#5767, thanks @JensD-git).
+- **extract** a code-referenced stub never binds to a YAML mapping key (#5778, thanks @ishyverma).
+
+### Incremental correctness
+- **build** a carried-over external stub yields to the node a cold build resolves, so an incremental import does not stick to a stale stub after the file it names is added (#5768, thanks @0xkaushik-ai).
+- **watch** incremental widening re-extracts the right unchanged files when a Rust `use` item's module is added (#5751, thanks @ayushcodes10), a Python module or package joins or shadows a package (#5796, thanks @m3lonxd), and a co-indexed sourceless type stub must keep its salted id (#5800, thanks @0xkaushik-ai).
+
+### Performance (same output)
+- **resolution** JS/TS symbol facts fan out to a process pool (#5786, thanks @Max17190); Python cross-file uses resolve without a full tree walk (#5782, thanks @Max17190).
+- **java** package and import declarations are found with a tree-sitter query (#5784, thanks @Max17190).
+- **watch** per-source lookups in the incremental-partner scan are memoized (#5792, thanks @Max17190).
+- **cache** large raw-content hashes are streamed (#5755, thanks @sdivyanshu90).
+- **affected** base-class methods are indexed by label (#5756, thanks @sdivyanshu90).
+
+### Robustness
+- **export** null or empty `_src`/`_tgt` markers are ignored in `to_canvas` and `to_html` (#5789), and a hull toggle with `--no-hulls`, dense-graph auto-hide and alpha scaling are added (#5788). Thanks @Gaurav-meena95 and @m3lonxd.
+- **analyze** null or empty `_src`/`_tgt` markers are ignored in `graph_diff` (#5790, thanks @Gaurav-meena95).
+
+### Docs
+- Translation link and LICENSE-badge fixes across the READMEs, plus accuracy fixes to the contributing, extractors and security docs (#5758, #5759, #5760, #5761, #5762, #5763, thanks @nothariharan).
+
+## 0.9.126 (2026-12-03)
+
+Legacy-language resolution (Java interface dispatch, VB.NET cross-file calls), generic-type-parameter accuracy for Dart and Rust, more TypeScript and incremental-extraction correctness, and a batch of same-output performance work, from twenty community pull requests. The Dart, Rust, Java, VB.NET and TypeScript extractor changes alter extraction output, so the AST cache schema bumps (61 to 62) and those inputs re-extract on the first build after upgrading; everything else needs no rebuild.
+
+### Extractor fixes
+- **java** an interface method call additively dispatches to its implementers, arity-matched and constructor-excluded, matching the C#/Kotlin/Go/Swift dispatch passes (#5323, thanks @livingforelvis).
+- **vbnet** a call resolves cross-file to a Module member, a typed local's member, or a C# static, fail-closed on ambiguity, with a cross-language guard so a bare C# name never falsely reaches a VB Module member (#4573, thanks @Deepjyoti-Sarmah).
+- **dart** a generic type parameter (`class Box<T extends Base>`) is no longer emitted as a spurious type reference (#5683, thanks @m3lonxd).
+- **rust** a generic type parameter (`struct Box<T: Trait>`, including associated items under an `impl`/`trait`) is skipped when collecting type references, leaving lifetimes and const generics alone (#5680, thanks @Max17190).
+- **csharp** a simple type name resolves to an enclosing type's nested type before namespace lookup, and a `new X()` call is no longer suppressed by a sibling `references` edge (#5249, thanks @JensD-git).
+- **typescript** a call binds through an optional typed property (`deps.port?.inspect()`), requiring a guard or assertion for each optional hop (#5655, thanks @rvitaliy).
+- **js** a tsconfig `paths` alias whose target file is missing falls through to a workspace package instead of a dangling stub (#5717, thanks @Yi-111-a).
+- **extract** a same-stem stylesheet import (`Card.tsx` importing `./Card.css`) no longer creates a false self-cycle (#5653, thanks @rvitaliy).
+
+### Incremental correctness
+- **watch** an unchanged importer whose import an added file now takes over is re-extracted (#5729), a neighbour-re-extracted file is parsed fresh rather than replayed from a stale cache hit (#5728), and a JS/TS re-export with comments between its tokens is seen (#5650). Thanks @0xkaushik-ai.
+
+### Performance (same output)
+- **analyze** sampled betweenness is vectorized with numpy, bit-identical to the scalar path even where path counts exceed 2^53 (#5670, thanks @Max17190).
+- **rust** file nodes are indexed by path once per rewiring pass instead of rescanned per `use` (#5711, thanks @Deepjyoti-Sarmah).
+- **build** AST file labels are indexed during mention deduplication (#5673, thanks @sdivyanshu90).
+- **hashing** SHA-256 is streamed instead of reading whole files in `_content_hash` (#5715), `_file_hash` (#5713), and the protected-backup check (#5712); all byte-identical. Thanks @Gaurav-meena95.
+- **extract** the spawn-pool guard judges by the platform default start method, fixing a stdin-caller `BrokenProcessPool` on macOS while keeping the serial fallback (#5721, thanks @imsoumya18).
+
+### Robustness
+- **report** null and short surprise `source_files` are handled safely (#5716, thanks @Gaurav-meena95).
+- **export** null, non-numeric and non-finite edge weights are handled in `to_svg` (#5684, thanks @m3lonxd).
+
+## 0.9.125 (2026-12-02)
+
+A faster cold build with byte-identical output, two TypeScript/incremental resolution reworks, generic-type-parameter accuracy, and a wide robustness pass that hardens the export, report, serve and post-processing paths against malformed graph data. The TypeScript and Python generic-parameter changes alter extraction output, so the AST cache schema bumps (60 to 61) and those inputs re-extract on the first build after upgrading; everything else needs no rebuild.
+
+### Performance
+- **build** cold `graphify update` is faster (about 1.4x on the repos measured) with byte-identical `graph.json`: each source file is read once per build, each Python file is parsed once, Python symbol-resolution facts fan out to a worker pool on large corpora, the networkx-Louvain fallback uses an exact integer port, and the garbage collector is frozen during the graph phases (#5698, thanks @nothariharan). A networkx < 3.7 guard keeps the Louvain port's output identical to stock networkx on every supported interpreter.
+- **export** the `to_json` sort key reuses a prebuilt JSON encoder (#5702) and `_obsidian_safe_stem` precompiles its regexes (#5664). Thanks @Gaurav-meena95.
+
+### Extractor fixes
+- **typescript** a call resolves through a purely-local function alias (`const log = debug; log()`), failing closed on reassignment, shadowing and redeclaration (#5659, thanks @Komorebi-GZM); a generic type parameter (`class Box<T>`) is no longer emitted as a spurious type reference (#5689, thanks @m3lonxd).
+- **python** a PEP 695 generic type parameter (`class Box[T]`, `def f[T]`, `type Alias[T]`) is skipped when collecting type references (#5682, thanks @m3lonxd).
+
+### Incremental correctness
+- **watch** an unchanged importer waiting on a not-yet-present module is re-extracted once that file is added, matched by module name so unrelated files under common directory names are not re-extracted (#5651, thanks @0xkaushik-ai).
+
+### Robustness and data hardening
+- **export** non-finite floats (NaN, Infinity) are sanitized to null so `to_json` always writes valid JSON (#5693, thanks @m3lonxd); null and non-string tag values are handled in the Obsidian export (#5663, thanks @Gaurav-meena95).
+- **cluster** null, non-numeric, non-finite and numeric-string edge weights are coerced safely, including on the networkx-Louvain fallback path (#5685, thanks @m3lonxd).
+- **report** a falsy zero hyperedge id is preserved when its label is absent, and malformed hyperedges are guarded (#5700, thanks @Gaurav-meena95).
+- **serve** MCP numeric tool arguments return structured errors instead of crashing, with booleans rejected as integers (#5701, #5662); null and non-string labels (#5661) and mixed int/str node IDs (#5660) are handled safely. Thanks @Gaurav-meena95.
+- **post-processing** non-dict entries and non-string fields are skipped across dedup (#5692), prs (#5691, incl. non-integer community ids), semantic cleanup (#5690), the call-flow HTML (#5687) and tree HTML (#5686) exports. Thanks @m3lonxd.
+
+## 0.9.124 (2026-11-30)
+
+Extractor accuracy across Swift, Apex, Python, TypeScript and Bash, a new GitHub Actions surface, incremental-extraction correctness, and a batch of export/report hardening and performance work, landed from twenty-eight community pull requests. The Swift, Apex, Python, Bash and GitHub Actions changes alter extraction output, so the AST cache schema bumps (59 to 60) and those inputs re-extract on the first build after upgrading; everything else needs no rebuild.
+
+### Features
+- **yaml** GitHub Actions workflow `run:` steps are parsed as bash, so a step that invokes a repo script or `source`s a file gets the same call and import edges a real script would, with `${{ }}` expressions neutralized and non-bash shells, windows runners and composite default steps skipped (#5603, thanks @m3lonxd).
+- **detect** Smarty `.tpl` templates are classified as documents (#5625, thanks @azizur100389).
+- **html** the community legend remembers its drag and arrow-key order, persisted per page (#5624, thanks @azizur100389).
+- **install** MiniMax Code is available as an install platform (#5642, thanks @SaladDay).
+
+### Extractor fixes
+- **swift** an identifier named like a declaration modifier (`prefix`, `open`, `public`) used in a switch case body is recovered instead of derailing the parse, limited to switch cases (#5641, thanks @Komorebi-GZM).
+- **apex** a method return type carrying a dot (`Database.QueryLocator`) or a comma inside a generic (`Map<String, Object>`) is recognized (#5627, thanks @ayushcodes10).
+- **typescript** a call resolves through a callable property typed via indexed access (`api.dispatch()` where `dispatch: Store['run']`), including optional-chain and inherited forms (#5604, thanks @m3lonxd); a call binds through an imported value reached by a scoped `const` alias, failing closed on reassignment and shadowing (#5614); and a call through a destructured method (`const { close } = owner; close()`) binds to the receiver type's member (#5612). Thanks @rvitaliy.
+- **bash** a sourced script resolves a caller-defined variable base (`. "$ROOT/lib/x.sh"` where `$ROOT` is set by the sourcing script), fail-closed on unknown bases and `..` or out-of-root traversal (#5602, thanks @m3lonxd).
+- **python** a function-local import inside a package `__init__.py` is no longer treated as a package re-export (#5647, thanks @debojyoti10CC).
+
+### Resolution and incremental correctness
+- **extract** co-indexed symlink aliases keep source identities distinct from their resolved targets (#5617, thanks @sdivyanshu90).
+- **cache** same-file semantic edges with no attributed source are retained across cache round-trips (#5618, thanks @sdivyanshu90).
+- **incremental** an unchanged importer of a deleted file is re-extracted so its unresolved placeholder matches a full build (#5638, thanks @Aadithya-kl); the unchanged importers of a changed JS/TS barrel re-resolve through it (#5636), and an importer's include on the salted id of an out-of-batch file is preserved (#5634). Thanks @0xkaushik-ai.
+
+### Export, report and performance
+- **export** null and non-numeric edge weights are handled in `to_canvas` (#5643), null or empty `_src`/`_tgt` markers are ignored in `to_cypher` (#5644), and duplicate reads and JSON parses of an existing `graph.json` are avoided in `to_json` (#5646); `_strip_diacritics` gains an ASCII fast path (#5619). Thanks @Gaurav-meena95.
+- **report** missing or null corpus stats are handled in `report.generate` (#5645, thanks @Gaurav-meena95).
+- **analyze** non-string labels and source files are handled safely in the node predicates (#5620, thanks @Gaurav-meena95).
+- **cluster** `cluster()` uses an undirected view to avoid a full-graph deepcopy (#5621, thanks @Gaurav-meena95).
+
+### CLI, docs and skills
+- **cli** `clone`'s own help options are listed under `clone` rather than merge-graphs (#5629, thanks @ayushcodes10).
+- **query** over-budget guidance works on document graphs, not only code graphs (#5628, thanks @azizur100389).
+- **skill** Graphify is found in Windows Python launcher runtimes (#5623, thanks @azizur100389).
+- **docs** excluding npm manifests in monorepos is documented (#5626, thanks @azizur100389).
+- **tests** the JS-Liquid target-path comparison is portable across path separators (#5583, thanks @m3lonxd).
+
 ## 0.9.123 (2026-11-28)
 
 TypeScript, C++ and Bash extractor accuracy, incremental-extraction correctness, several new surfaces (an import-cycles tool, native plugin manifests, sharded semantic cache), and robustness/perf work across thirty community pull requests. The TypeScript, C++ and Bash changes alter extraction output, so the AST cache schema bumps (58 to 59) and those inputs re-extract on the first build after upgrading; everything else needs no rebuild.
